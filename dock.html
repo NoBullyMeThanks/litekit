@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN" class="bg-transparent">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LiteKit 迷你工具栏</title>
+    <script>
+      (function () {
+        try {
+          var t = new URLSearchParams(window.location.search).get('theme');
+          if (t === 'light' || t === 'dark') {
+            document.documentElement.setAttribute('data-theme', t);
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-transparent overflow-hidden select-none m-0 p-0">
+    <div id="root" class="bg-transparent"></div>
+    <script type="module" src="/src/dock/main.tsx"></script>
+  </body>
+</html>

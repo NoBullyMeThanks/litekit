@@ -1,0 +1,62 @@
+[package]
+name = "litekit"
+version = "1.0.0"
+description = "Lightweight 100% local real-time video subtitle translator and modular desktop toolbox"
+authors = ["LiteKit"]
+edition = "2021"
+
+[lib]
+name = "litekit_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-store = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "io-util"] }
+tokio-util = { version = "0.7" }
+futures-util = "0.3"
+# 仅用于：1) 下载离线本地模型包；2) 与本机 127.0.0.1 llama-server 子进程通信（零云端推理）
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+async-trait = "0.1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# 本地神经网络推理与模型解压（纯原生零 Python）
+libloading = "0.8"
+ort = { version = "2.0.0-rc.10", default-features = false, features = ["load-dynamic"] }
+bzip2 = "0.5"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Phase 2 & 3: 轻量化原生抓屏、快速图像/GIF 编码与系统剪贴板（零 FFmpeg）
+xcap = "0.4"
+arboard = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+color_quant = "1.1"
+weezl = "0.1"
+# 离线 ECDICT 词典 SQLite 静态嵌入式引擎（零外部 DLL）
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.16"
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Shell", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange"] }
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Foundation", "Win32_UI_Shell"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LiteKit",
+  "version": "1.0.0",
+  "identifier": "com.litekit.toolbox",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "resources": {
+      "resources/models/runtime/sherpa/lib/onnxruntime.dll": "models/runtime/sherpa/lib/onnxruntime.dll",
+      "resources/models/runtime/sherpa/lib/onnxruntime_providers_shared.dll": "models/runtime/sherpa/lib/onnxruntime_providers_shared.dll",
+      "resources/models/runtime/sherpa/lib/sherpa-onnx-c-api.dll": "models/runtime/sherpa/lib/sherpa-onnx-c-api.dll",
+      "resources/models/vad/silero_vad_v5.onnx": "models/vad/silero_vad_v5.onnx",
+      "resources/models/ocr/ppocr-v4/det.onnx": "models/ocr/ppocr-v4/det.onnx",
+      "resources/models/ocr/ppocr-v4/rec.onnx": "models/ocr/ppocr-v4/rec.onnx",
+      "resources/models/ocr/ppocr-v4/keys.txt": "models/ocr/ppocr-v4/keys.txt"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ]
+  }
+}

@@ -1,0 +1,1132 @@
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tauri::window::Color;
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
+};
+
+use crate::core::capture::{get_cursor_pos, CapturedScreenMeta};
+use crate::core::dock::{
+    is_dock_hidden, request_dock_expand, start_dock_controller, stop_dock_controller,
+    DOCK_H_HEIGHT, DOCK_H_WIDTH,
+};
+
+pub const OVERLAY_LABEL: &str = "overlay";
+pub const SETTINGS_LABEL: &str = "settings";
+pub const SELECTOR_PREFIX: &str = "selector-";
+pub const OCR_RESULT_LABEL: &str = "ocr-result";
+pub const DICT_LABEL: &str = "dict";
+pub const RECORDER_BAR_LABEL: &str = "recorder-bar";
+pub const DOCK_LABEL: &str = "dock";
+pub const TOAST_LABEL: &str = "toast";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToastPayload {
+    pub id: u64,
+    pub kind: String,
+    pub message: String,
+    pub duration_ms: u64,
+}
+
+static MAIN_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+
+/// 在 Tauri `setup()` 中记录 Win32 主 UI 线程 ID，用于防止 `wry`/`webview2-com`
+/// 的 `wait_with_pump` 在 `GetMessageA` 中漏唤醒导致建窗卡死。
+#[cfg(windows)]
+pub fn record_main_thread_id() {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    MAIN_THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
+}
+
+#[cfg(not(windows))]
+pub fn record_main_thread_id() {}
+
+/// RAII 守护：在创建 WebView2 窗口期间，每 8ms 向 Win32 主线程投递一条无副作用的 `WM_NULL`，
+/// 彻底根治 `wry 0.58` + `webview2-com 0.39` 的 `wait_with_pump` (`GetMessageA`)
+/// 在收到非队列 COM 回调后不返回、必须靠鼠标点击才能唤醒的底层 Bug。
+pub struct MainThreadPumpKicker {
+    stop: Arc<AtomicBool>,
+}
+
+impl MainThreadPumpKicker {
+    #[cfg(windows)]
+    pub fn start() -> Self {
+        let tid = MAIN_THREAD_ID.load(Ordering::Acquire);
+        let stop = Arc::new(AtomicBool::new(false));
+        if tid != 0 {
+            let stop_flag = stop.clone();
+            std::thread::spawn(move || {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_NULL};
+                while !stop_flag.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                    if stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    unsafe {
+                        let _ = PostThreadMessageW(tid, WM_NULL, 0, 0);
+                    }
+                }
+            });
+        }
+        Self { stop }
+    }
+
+    #[cfg(not(windows))]
+    pub fn start() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Drop for MainThreadPumpKicker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+pub fn selector_label(session_id: u64, monitor_idx: usize) -> String {
+    format!("{SELECTOR_PREFIX}{session_id}-{monitor_idx}")
+}
+
+/// 禁用 Windows 11 DWM 的窗口打开/关闭缩放动画与圆角，彻底消除按 Alt+A 时屏幕缩放抖动一下的现象。
+#[cfg(windows)]
+fn disable_dwm_transitions(win: &WebviewWindow) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND,
+    };
+    if let Ok(hwnd) = win.hwnd() {
+        let disable: u32 = 1;
+        let corner: u32 = DWMWCP_DONOTROUND as u32;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                &disable as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn disable_dwm_transitions(_win: &WebviewWindow) {}
+
+/// 拦截 Win32 `WM_SYSCOMMAND(SC_KEYMENU)`（保留 `Alt+Space` 系统菜单）：
+/// 当用户聚焦在 LiteKit 主界面时按 `Alt+A / Alt+S / Alt+L`，Windows `RegisterHotKey` 会吞掉字母键，
+/// 导致主界面窗口只收到 `Alt` 按下和抬起，进而被 `DefWindowProcW` 拉进同步的 `SC_KEYMENU` 模态菜单循环，
+/// 卡死整个 UI 主线程（直到左键点击才退出）。子类化直接拦截该消息即可彻底根治！
+#[cfg(windows)]
+fn attach_alt_menu_guard_raw(hwnd: *mut core::ffi::c_void) {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_NCDESTROY, WM_SYSCOMMAND};
+
+    const ALT_MENU_SUBCLASS_ID: usize = 0x4C53_4D4E; // "LSMN"
+
+    unsafe extern "system" fn alt_menu_guard_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        uid: usize,
+        _ref_data: usize,
+    ) -> LRESULT {
+        match msg {
+            WM_SYSCOMMAND if (wparam & 0xFFF0) == SC_KEYMENU as usize && lparam != 0x20 => 0,
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(alt_menu_guard_proc), uid);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe {
+        let _ = SetWindowSubclass(hwnd as HWND, Some(alt_menu_guard_proc), ALT_MENU_SUBCLASS_ID, 0);
+    }
+}
+
+#[cfg(windows)]
+pub fn disable_alt_menu_loop(app: &AppHandle, win: &WebviewWindow) {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    if let Ok(hwnd) = win.hwnd() {
+        let hwnd_raw = hwnd.0 as usize;
+        let main_tid = MAIN_THREAD_ID.load(Ordering::Acquire);
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        if main_tid == 0 || cur_tid == main_tid {
+            attach_alt_menu_guard_raw(hwnd_raw as *mut core::ffi::c_void);
+        } else {
+            let _ = app.run_on_main_thread(move || {
+                attach_alt_menu_guard_raw(hwnd_raw as *mut core::ffi::c_void);
+            });
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn disable_alt_menu_loop(_app: &AppHandle, _win: &WebviewWindow) {}
+
+/// 触发全局热键时向已打开的设置窗口发送 `WM_CANCELMODE`，确保不会残留任何菜单/捕获模态状态。
+#[cfg(windows)]
+pub fn cancel_active_menu_mode(app: &AppHandle) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CANCELMODE};
+    if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                let _ = PostMessageW(hwnd.0, WM_CANCELMODE, 0, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn cancel_active_menu_mode(_app: &AppHandle) {}
+
+/// 以不抢焦点方式置顶显示副屏选区窗口（避免 `tao` 的 `win.show()` 误把焦点抢到非光标屏）。
+#[cfg(windows)]
+fn show_window_no_activate(win: &WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    };
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            let _ = ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd.0,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn show_window_no_activate(win: &WebviewWindow) {
+    let _ = win.show();
+}
+
+/// 在 Win32 主 UI 线程安全置顶并聚焦窗口：
+/// 用 `AttachThreadInput + SetForegroundWindow` 替代 `tao` 会伪造 `VK_LMENU(Alt)` 按键的 `set_focus()`，
+/// 彻底避免在用户刚按完 `Alt+A` 时向系统注入假 Alt 键干扰菜单栏/热键状态。
+#[cfg(windows)]
+pub fn focus_window_safely(win: &WebviewWindow) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW,
+    };
+
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            let _ = ShowWindow(hwnd.0, SW_SHOW);
+            let _ = SetWindowPos(
+                hwnd.0,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            let fg = GetForegroundWindow();
+            if fg != hwnd.0 {
+                let cur_tid = GetCurrentThreadId();
+                let fg_tid = if !fg.is_null() {
+                    GetWindowThreadProcessId(fg, std::ptr::null_mut())
+                } else {
+                    0
+                };
+                if fg_tid != 0 && fg_tid != cur_tid {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, 1);
+                    let _ = BringWindowToTop(hwnd.0);
+                    let _ = SetForegroundWindow(hwnd.0);
+                    let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+                } else {
+                    let _ = BringWindowToTop(hwnd.0);
+                    let _ = SetForegroundWindow(hwnd.0);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn focus_window_safely(win: &WebviewWindow) {
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+/// 为无边框主窗口开启 Windows 11 原生圆角（与柔和阴影配合，顶栏与正文融为一体）。
+#[cfg(windows)]
+fn enable_win11_round_corners(win: &WebviewWindow) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+    if let Ok(hwnd) = win.hwnd() {
+        let corner: u32 = DWMWCP_ROUND as u32;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_win11_round_corners(_win: &WebviewWindow) {}
+
+/// 同步 Windows DWM 深色/浅色沉浸式边框属性，避免窗口初次显示或切换主题时闪烁白边。
+#[cfg(windows)]
+pub fn apply_dwm_theme(win: &WebviewWindow, is_light: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    if let Ok(hwnd) = win.hwnd() {
+        let use_dark: u32 = if is_light { 0 } else { 1 };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                &use_dark as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_dwm_theme(_win: &WebviewWindow, _is_light: bool) {}
+
+pub fn theme_background_color(is_light: bool) -> Color {
+    if is_light {
+        Color(250, 251, 253, 255) // #fafbfd
+    } else {
+        Color(11, 13, 19, 255) // #0b0d13
+    }
+}
+
+/// 在前端首帧渲染完成后再显示主窗口并关闭迷你栏，彻底消除「由迷你栏切换主界面时闪烁白屏」现象。
+pub fn reveal_settings_window(app: &AppHandle) {
+    let state = app.state::<crate::AppState>();
+    state.settings_ready.store(true, Ordering::SeqCst);
+
+    if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    close_dock_window(app);
+}
+
+/// 按需打开主窗口（无边框一体化顶栏 + 原生阴影圆角）；关闭时自动销毁释放 WebView2 内存。
+pub fn ensure_settings_window(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<crate::AppState>();
+    if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
+        if state.settings_ready.load(Ordering::SeqCst) {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+            close_dock_window(app);
+        }
+        return Ok(());
+    }
+
+    let is_light = state.is_light_theme.load(Ordering::SeqCst);
+    let theme_str = if is_light { "light" } else { "dark" };
+    let url = format!("settings.html?theme={theme_str}");
+
+    state.settings_ready.store(false, Ordering::SeqCst);
+    let epoch = state.settings_show_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+
+    let _kicker = MainThreadPumpKicker::start();
+    let win = WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App(url.into()))
+        .title("LiteKit")
+        .visible(false)
+        .background_color(theme_background_color(is_light))
+        .inner_size(840.0, 540.0)
+        .min_inner_size(760.0, 480.0)
+        .decorations(false)
+        .shadow(true)
+        .center()
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("创建主窗口失败: {e}"))?;
+    drop(_kicker);
+
+    enable_win11_round_corners(&win);
+    apply_dwm_theme(&win, is_light);
+    disable_alt_menu_loop(app, &win);
+
+    // 监听用户点击关闭按钮 / Alt+F4：按配置决定最小化至托盘或直接退出程序
+    let app_on_close = app.clone();
+    win.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { .. } => {
+            let state = app_on_close.state::<crate::AppState>();
+            if state.close_action_exit.load(Ordering::SeqCst) {
+                state.quitting.store(true, Ordering::SeqCst);
+                app_on_close.exit(0);
+            }
+        }
+        tauri::WindowEvent::Destroyed => {
+            let state = app_on_close.state::<crate::AppState>();
+            state.settings_ready.store(false, Ordering::SeqCst);
+        }
+        _ => {}
+    });
+
+    // 兜底保底显示定时器：防止极端情况下前端就绪通知未到达导致主窗口长期不可见
+    let app_fallback = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(850)).await;
+        let st = app_fallback.state::<crate::AppState>();
+        if st.settings_show_epoch.load(Ordering::SeqCst) == epoch
+            && !st.settings_ready.load(Ordering::SeqCst)
+        {
+            let app_main = app_fallback.clone();
+            let _ = app_fallback.run_on_main_thread(move || {
+                reveal_settings_window(&app_main);
+            });
+        }
+    });
+
+    Ok(())
+}
+
+/// 打开极简悬浮迷你工具栏（Mini-Dock），作为软件的第二种紧凑展示形态，方便鼠标一键点选 4 大功能。
+pub fn open_dock_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(DOCK_LABEL) {
+        let _ = win.show();
+        request_dock_expand();
+        focus_window_safely(&win);
+        return Ok(());
+    }
+
+    let dock_w = DOCK_H_WIDTH;
+    let dock_h = DOCK_H_HEIGHT;
+    let is_light = app
+        .state::<crate::AppState>()
+        .is_light_theme
+        .load(Ordering::SeqCst);
+    let url = format!("dock.html?theme={}", if is_light { "light" } else { "dark" });
+
+    let mut builder = WebviewWindowBuilder::new(app, DOCK_LABEL, WebviewUrl::App(url.into()))
+        .title("LiteKit 迷你工具栏")
+        .visible(false)
+        .inner_size(dock_w, dock_h)
+        .decorations(false)
+        .shadow(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false);
+
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let screen_w = monitor.size().width as f64 / scale;
+        let x = ((screen_w - dock_w) / 2.0).max(20.0);
+        builder = builder.position(x, 22.0);
+    }
+
+    let _kicker = MainThreadPumpKicker::start();
+    let win = builder
+        .build()
+        .map_err(|e| format!("创建迷你工具栏失败: {e}"))?;
+    drop(_kicker);
+
+    disable_dwm_transitions(&win);
+    disable_alt_menu_loop(app, &win);
+    start_dock_controller(app, &win);
+    show_window_no_activate(&win);
+    Ok(())
+}
+
+pub fn close_dock_window(app: &AppHandle) {
+    stop_dock_controller();
+    if let Some(win) = app.get_webview_window(DOCK_LABEL) {
+        let _ = win.close();
+    }
+}
+
+pub fn close_settings_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
+        // 使用 destroy() 绕过 CloseRequested，避免切换至迷你栏时误触发“关闭主窗口即退出”
+        let _ = win.destroy();
+    }
+}
+
+/// 计算单句电影字幕条的紧凑高度（随字号与双语/仅译文模式自动适配，禁止用户手动拉大）。
+pub fn compute_overlay_height(font_size: u16, bilingual: bool) -> f64 {
+    let fs = (font_size as f64).clamp(14.0, 36.0);
+    if bilingual {
+        (fs * 4.3 + 54.0).round().clamp(118.0, 210.0)
+    } else {
+        (fs * 2.9 + 46.0).round().clamp(88.0, 160.0)
+    }
+}
+
+/// 按需创建透明、无边框、置顶、固定单句紧凑尺寸的悬浮字幕条窗口（支持拖动位置与鼠标穿透，禁用缩放）。
+pub fn ensure_overlay_window(
+    app: &AppHandle,
+    overlay: &crate::core::settings::OverlayStyleConfig,
+) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
+        let _ = win.show();
+        let _ = win.set_ignore_cursor_events(overlay.click_through);
+        return Ok(());
+    }
+
+    let overlay_w = 780.0;
+    let overlay_h = compute_overlay_height(overlay.font_size, overlay.bilingual);
+
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        OVERLAY_LABEL,
+        WebviewUrl::App("overlay.html".into()),
+    )
+    .title("LiteKit 字幕")
+    .inner_size(overlay_w, overlay_h)
+    .transparent(true)
+    .decorations(false)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focused(false);
+
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let screen_w = monitor.size().width as f64 / scale;
+        let screen_h = monitor.size().height as f64 / scale;
+        let x = ((screen_w - overlay_w) / 2.0).max(20.0);
+        let y = (screen_h - overlay_h - 68.0).max(40.0);
+        builder = builder.position(x, y);
+    }
+
+    let _kicker = MainThreadPumpKicker::start();
+    let win = builder
+        .build()
+        .map_err(|e| format!("创建悬浮字幕窗口失败: {e}"))?;
+    drop(_kicker);
+
+    disable_dwm_transitions(&win);
+    disable_alt_menu_loop(app, &win);
+
+    if overlay.click_through {
+        let _ = win.set_ignore_cursor_events(true);
+    }
+
+    Ok(())
+}
+
+pub fn close_overlay_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
+        let _ = win.close();
+    }
+}
+
+pub fn set_overlay_click_through(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
+        win.set_ignore_cursor_events(enabled)
+            .map_err(|e| format!("切换鼠标穿透失败: {e}"))?;
+    }
+    let _ = app.emit("overlay:click-through", enabled);
+    Ok(())
+}
+
+/// 为指定显示器创建全屏选区窗口：
+/// 1) 创建期间由 `MainThreadPumpKicker` 定时投递 `WM_NULL` 唤醒 `wry/webview2-com` 的 `GetMessageA`，
+///    彻底消除按 Alt+A 后卡死或必须点击鼠标左键才唤醒的问题；
+/// 2) 先在隐藏态禁用 DWM 缩放动画并锁死物理像素位置/尺寸；
+/// 3) 光标屏用安全 Win32 聚焦（不注入假 Alt 键），非光标屏用 `SW_SHOWNOACTIVATE` 不抢焦点。
+pub fn open_selector_window(
+    app: &AppHandle,
+    session_id: u64,
+    meta: &CapturedScreenMeta,
+    mode: &str,
+) -> Result<(), String> {
+    let label = selector_label(session_id, meta.monitor_idx);
+    let active_flag = if meta.is_cursor_monitor { 1 } else { 0 };
+    let url = format!(
+        "selector.html?sid={session_id}&mid={}&active={active_flag}&mode={mode}",
+        meta.monitor_idx
+    );
+
+    let _kicker = MainThreadPumpKicker::start();
+    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+        .title("LiteKit 截图")
+        .visible(false)
+        .decorations(false)
+        .shadow(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(meta.is_cursor_monitor)
+        .build()
+        .map_err(|e| format!("创建显示器 #{} 选区窗口失败: {e}", meta.monitor_idx))?;
+    drop(_kicker);
+
+    disable_dwm_transitions(&win);
+    disable_alt_menu_loop(app, &win);
+
+    // Per-Monitor-DPI-V2 标准序列：先移动到目标屏同步 DPI，再精确锁定物理像素宽高
+    let pos = Position::Physical(PhysicalPosition::new(meta.monitor_x, meta.monitor_y));
+    let size = Size::Physical(PhysicalSize::new(meta.width, meta.height));
+    let _ = win.set_position(pos);
+    let _ = win.set_size(size);
+    let _ = win.set_position(pos);
+    let _ = win.set_size(size);
+
+    if meta.is_cursor_monitor {
+        focus_window_safely(&win);
+    } else {
+        show_window_no_activate(&win);
+    }
+
+    Ok(())
+}
+
+pub fn has_open_selector_windows(app: &AppHandle) -> bool {
+    app.webview_windows()
+        .keys()
+        .any(|k| k.starts_with(SELECTOR_PREFIX))
+}
+
+/// 统一关闭并销毁所有显示器上的选区窗口，彻底释放 WebView 内存。
+pub fn close_all_selector_windows(app: &AppHandle) {
+    let labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|k| k.starts_with(SELECTOR_PREFIX))
+        .cloned()
+        .collect();
+    for label in labels {
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.hide();
+            let _ = win.close();
+        }
+    }
+}
+
+/// 在用户截图选区的原物理屏幕坐标创建一个极简置顶桌面贴图（Pin）浮窗（禁用 DWM 弹跳动画）。
+pub fn open_pin_window_physical(
+    app: &AppHandle,
+    pin_id: &str,
+    phys_x: i32,
+    phys_y: i32,
+    phys_w: u32,
+    phys_h: u32,
+) -> Result<(), String> {
+    let label = format!("pin-{pin_id}");
+    let url = format!("pin.html?id={pin_id}");
+    let w = phys_w.clamp(80, 3840);
+    let h = phys_h.clamp(60, 2160);
+
+    let _kicker = MainThreadPumpKicker::start();
+    let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        .title("LiteKit 贴图")
+        .visible(false)
+        .min_inner_size(64.0, 48.0)
+        .decorations(false)
+        .shadow(true)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .focused(true)
+        .build()
+        .map_err(|e| format!("创建桌面贴图窗口失败: {e}"))?;
+    drop(_kicker);
+
+    disable_dwm_transitions(&win);
+    let pos = Position::Physical(PhysicalPosition::new(phys_x, phys_y));
+    let size = Size::Physical(PhysicalSize::new(w, h));
+    let _ = win.set_position(pos);
+    let _ = win.set_size(size);
+    let _ = win.set_position(pos);
+    let _ = win.set_size(size);
+    focus_window_safely(&win);
+    Ok(())
+}
+
+pub fn close_pin_window_by_label(app: &AppHandle, label: &str) {
+    if let Some(win) = app.get_webview_window(label) {
+        let _ = win.close();
+    }
+}
+
+/// 在用户 OCR 选区附近打开或复定位极简结果浮窗（支持拖拽、缩放、一键复制，关闭即销毁零驻留内存）。
+pub fn open_ocr_result_window(
+    app: &AppHandle,
+    anchor_x: i32,
+    anchor_y: i32,
+    anchor_w: u32,
+    anchor_h: u32,
+) -> Result<(), String> {
+    let win_w: u32 = 460;
+    let win_h: u32 = 296;
+
+    // 优先贴在选区下方，避免遮挡原文；若底部越界则自动翻到选区上方或偏内侧
+    let mut target_x = anchor_x;
+    let mut target_y = anchor_y + anchor_h as i32 + 12;
+
+    if let Ok(monitors) = app.available_monitors() {
+        let cx = anchor_x + (anchor_w as i32) / 2;
+        let cy = anchor_y + (anchor_h as i32) / 2;
+        if let Some(mon) = monitors.into_iter().find(|m| {
+            let p = m.position();
+            let s = m.size();
+            cx >= p.x && cx < p.x + s.width as i32 && cy >= p.y && cy < p.y + s.height as i32
+        }) {
+            let scale = mon.scale_factor().max(1.0);
+            let phys_w = (win_w as f64 * scale).round() as i32;
+            let phys_h = (win_h as f64 * scale).round() as i32;
+            let mp = mon.position();
+            let ms = mon.size();
+            let max_x = mp.x + ms.width as i32 - phys_w - 16;
+            let max_y = mp.y + ms.height as i32 - phys_h - 16;
+            target_x = target_x.clamp(mp.x + 16, max_x.max(mp.x + 16));
+            if target_y > max_y {
+                let above_y = anchor_y - phys_h - 12;
+                target_y = if above_y >= mp.y + 16 {
+                    above_y
+                } else {
+                    max_y.max(mp.y + 16)
+                };
+            }
+        }
+    }
+
+    if let Some(win) = app.get_webview_window(OCR_RESULT_LABEL) {
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(target_x, target_y)));
+        focus_window_safely(&win);
+        return Ok(());
+    }
+
+    let _kicker = MainThreadPumpKicker::start();
+    let win = WebviewWindowBuilder::new(
+        app,
+        OCR_RESULT_LABEL,
+        WebviewUrl::App("ocr-result.html".into()),
+    )
+    .title("LiteKit OCR")
+    .visible(false)
+    .inner_size(win_w as f64, win_h as f64)
+    .min_inner_size(340.0, 200.0)
+    .decorations(false)
+    .shadow(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(true)
+    .focused(true)
+    .build()
+    .map_err(|e| format!("创建 OCR 结果浮窗失败: {e}"))?;
+    drop(_kicker);
+
+    disable_dwm_transitions(&win);
+    disable_alt_menu_loop(app, &win);
+    let _ = win.set_position(Position::Physical(PhysicalPosition::new(target_x, target_y)));
+    focus_window_safely(&win);
+    Ok(())
+}
+
+pub fn close_ocr_result_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(OCR_RESULT_LABEL) {
+        let _ = win.close();
+    }
+}
+
+/// 打开或复定位极简悬浮词典浮窗（支持拖拽、缩放、钉选、失焦自动隐藏，关闭即销毁零驻留内存）。
+pub fn open_dict_window(
+    app: &AppHandle,
+    near_cursor: bool,
+    initial_theme: &str,
+) -> Result<(), String> {
+    let win_w: f64 = 420.0;
+    let win_h: f64 = 380.0;
+
+    let cursor = if near_cursor { get_cursor_pos() } else { None };
+    let monitors = app.available_monitors().unwrap_or_default();
+
+    let target_pos: Option<(i32, i32)> = if let Some((cx, cy)) = cursor {
+        monitors
+            .into_iter()
+            .find(|m| {
+                let p = m.position();
+                let s = m.size();
+                cx >= p.x && cx < p.x + s.width as i32 && cy >= p.y && cy < p.y + s.height as i32
+            })
+            .map(|mon| {
+                let scale = mon.scale_factor().max(1.0);
+                let phys_w = (win_w * scale).round() as i32;
+                let phys_h = (win_h * scale).round() as i32;
+                let mp = mon.position();
+                let ms = mon.size();
+                let max_x = (mp.x + ms.width as i32 - phys_w - 16).max(mp.x + 16);
+                let max_y = (mp.y + ms.height as i32 - phys_h - 16).max(mp.y + 16);
+                let x = (cx + 14).clamp(mp.x + 16, max_x);
+                let mut y = cy + 18;
+                if y > max_y {
+                    let above = cy - phys_h - 14;
+                    y = if above >= mp.y + 16 { above } else { max_y };
+                }
+                (x, y)
+            })
+    } else {
+        app.primary_monitor().ok().flatten().map(|mon| {
+            let scale = mon.scale_factor().max(1.0);
+            let phys_w = (win_w * scale).round() as i32;
+            let phys_h = (win_h * scale).round() as i32;
+            let mp = mon.position();
+            let ms = mon.size();
+            let x = mp.x + ((ms.width as i32 - phys_w) / 2).max(16);
+            let y = mp.y + ((ms.height as i32 - phys_h) / 3).max(24);
+            (x, y)
+        })
+    };
+
+    if let Some(win) = app.get_webview_window(DICT_LABEL) {
+        if let Some((tx, ty)) = target_pos {
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+        }
+        focus_window_safely(&win);
+        return Ok(());
+    }
+
+    let url = format!("dict.html?theme={initial_theme}");
+    let _kicker = MainThreadPumpKicker::start();
+    let win = WebviewWindowBuilder::new(app, DICT_LABEL, WebviewUrl::App(url.into()))
+        .title("LiteKit 轻量词典")
+        .visible(false)
+        .inner_size(win_w, win_h)
+        .min_inner_size(340.0, 260.0)
+        .decorations(false)
+        .shadow(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .focused(true)
+        .build()
+        .map_err(|e| format!("创建词典浮窗失败: {e}"))?;
+    drop(_kicker);
+
+    disable_dwm_transitions(&win);
+    disable_alt_menu_loop(app, &win);
+    if let Some((tx, ty)) = target_pos {
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+    }
+    focus_window_safely(&win);
+    Ok(())
+}
+
+pub fn close_dict_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(DICT_LABEL) {
+        let _ = win.close();
+    }
+}
+
+/// 打开极简悬浮录屏控制胶囊条（启用 `content_protected(true)` -> Win32 `WDA_EXCLUDEFROMCAPTURE`，
+/// 即使全屏录屏或拖动到录屏区上方也不会被录进 MP4 / GIF 画面中）。
+pub fn open_recorder_bar_window(
+    app: &AppHandle,
+    anchor_x: i32,
+    anchor_y: i32,
+    anchor_w: u32,
+    anchor_h: u32,
+) -> Result<(), String> {
+    let win_w: u32 = 310;
+    let win_h: u32 = 52;
+
+    let mut target_x = anchor_x + (anchor_w as i32 - win_w as i32) / 2;
+    let mut target_y = anchor_y + anchor_h as i32 + 12;
+
+    if let Ok(monitors) = app.available_monitors() {
+        let cx = anchor_x + (anchor_w as i32) / 2;
+        let cy = anchor_y + (anchor_h as i32) / 2;
+        if let Some(mon) = monitors.into_iter().find(|m| {
+            let p = m.position();
+            let s = m.size();
+            cx >= p.x && cx < p.x + s.width as i32 && cy >= p.y && cy < p.y + s.height as i32
+        }) {
+            let scale = mon.scale_factor().max(1.0);
+            let phys_w = (win_w as f64 * scale).round() as i32;
+            let phys_h = (win_h as f64 * scale).round() as i32;
+            let mp = mon.position();
+            let ms = mon.size();
+            target_x = (anchor_x + (anchor_w as i32 - phys_w) / 2)
+                .clamp(mp.x + 16, (mp.x + ms.width as i32 - phys_w - 16).max(mp.x + 16));
+            let max_y = mp.y + ms.height as i32 - phys_h - 16;
+            if target_y > max_y {
+                let above_y = anchor_y - phys_h - 12;
+                target_y = if above_y >= mp.y + 16 {
+                    above_y
+                } else {
+                    mp.y + 20
+                };
+            }
+        }
+    }
+
+    if let Some(win) = app.get_webview_window(RECORDER_BAR_LABEL) {
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(target_x, target_y)));
+        show_window_no_activate(&win);
+        return Ok(());
+    }
+
+    let _kicker = MainThreadPumpKicker::start();
+    let win = WebviewWindowBuilder::new(
+        app,
+        RECORDER_BAR_LABEL,
+        WebviewUrl::App("recorder.html".into()),
+    )
+    .title("LiteKit 录屏")
+    .visible(false)
+    .inner_size(win_w as f64, win_h as f64)
+    .decorations(false)
+    .shadow(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focused(false)
+    .content_protected(true)
+    .build()
+    .map_err(|e| format!("创建录屏控制条失败: {e}"))?;
+    drop(_kicker);
+
+    disable_dwm_transitions(&win);
+    disable_alt_menu_loop(app, &win);
+    let _ = win.set_position(Position::Physical(PhysicalPosition::new(target_x, target_y)));
+    show_window_no_activate(&win);
+    Ok(())
+}
+
+pub fn close_recorder_bar_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(RECORDER_BAR_LABEL) {
+        let _ = win.close();
+    }
+}
+
+/// 当主窗口最小化/隐藏时，锚定在当前可见的 LiteKit 悬浮窗（迷你栏 / 字幕条）或鼠标光标旁弹出轻量提示胶囊（允许正常截图）。
+fn open_or_update_toast_window(app: &AppHandle, payload: &ToastPayload) -> Result<(), String> {
+    let win_w: f64 = 460.0;
+    let win_h: f64 = 64.0;
+
+    // 1. 优先锚定在已打开且未收边隐藏的迷你栏（dock）或悬浮字幕条（overlay）所在区域附近，绝不脱离软件乱飞到屏幕最上方
+    let anchor_rect: Option<(i32, i32, u32, u32, f64, bool)> = app
+        .get_webview_window(DOCK_LABEL)
+        .filter(|w| w.is_visible().unwrap_or(false) && !is_dock_hidden())
+        .and_then(|w| {
+            Some((
+                w.outer_position().ok()?.x,
+                w.outer_position().ok()?.y,
+                w.outer_size().ok()?.width,
+                w.outer_size().ok()?.height,
+                w.scale_factor().unwrap_or(1.0).max(1.0),
+                true, // 迷你栏优先贴在下方
+            ))
+        })
+        .or_else(|| {
+            app.get_webview_window(OVERLAY_LABEL)
+                .filter(|w| w.is_visible().unwrap_or(false))
+                .and_then(|w| {
+                    Some((
+                        w.outer_position().ok()?.x,
+                        w.outer_position().ok()?.y,
+                        w.outer_size().ok()?.width,
+                        w.outer_size().ok()?.height,
+                        w.scale_factor().unwrap_or(1.0).max(1.0),
+                        false, // 字幕条优先贴在上方
+                    ))
+                })
+        });
+
+    let cursor = get_cursor_pos();
+    let monitors = app.available_monitors().unwrap_or_default();
+
+    let target_pos = if let Some((ax, ay, aw, ah, scale, prefer_below)) = anchor_rect {
+        let phys_w = (win_w * scale).round() as i32;
+        let phys_h = (win_h * scale).round() as i32;
+        let cx = ax + (aw as i32) / 2;
+        let cy = ay + (ah as i32) / 2;
+        let mut x = ax + (aw as i32 - phys_w) / 2;
+        let mut y = if prefer_below {
+            ay + ah as i32 + (8.0 * scale).round() as i32
+        } else {
+            ay - phys_h - (8.0 * scale).round() as i32
+        };
+
+        if let Some(mon) = monitors.iter().find(|m| {
+            let p = m.position();
+            let s = m.size();
+            cx >= p.x && cx < p.x + s.width as i32 && cy >= p.y && cy < p.y + s.height as i32
+        }) {
+            let mp = mon.position();
+            let ms = mon.size();
+            x = x.clamp(mp.x + 12, (mp.x + ms.width as i32 - phys_w - 12).max(mp.x + 12));
+            y = y.clamp(mp.y + 12, (mp.y + ms.height as i32 - phys_h - 12).max(mp.y + 12));
+        }
+        Some(PhysicalPosition::new(x, y))
+    } else {
+        // 无任何可见软件窗口时（例如最小化到托盘后使用快捷键完成截图复制），紧贴当前鼠标光标旁提示
+        let target_mon = cursor
+            .and_then(|(cx, cy)| {
+                monitors
+                    .iter()
+                    .find(|m| {
+                        let p = m.position();
+                        let s = m.size();
+                        cx >= p.x
+                            && cx < p.x + s.width as i32
+                            && cy >= p.y
+                            && cy < p.y + s.height as i32
+                    })
+                    .cloned()
+            })
+            .or_else(|| app.primary_monitor().ok().flatten())
+            .or_else(|| monitors.into_iter().next());
+
+        target_mon.map(|mon| {
+            let scale = mon.scale_factor().max(1.0);
+            let phys_w = (win_w * scale).round() as i32;
+            let phys_h = (win_h * scale).round() as i32;
+            let mp = mon.position();
+            let ms = mon.size();
+            let (raw_x, raw_y) = if let Some((cx, cy)) = cursor {
+                (cx - phys_w / 2, cy + (20.0 * scale).round() as i32)
+            } else {
+                (
+                    mp.x + (ms.width as i32 - phys_w) / 2,
+                    mp.y + ms.height as i32 - phys_h - (64.0 * scale).round() as i32,
+                )
+            };
+            let x = raw_x.clamp(mp.x + 12, (mp.x + ms.width as i32 - phys_w - 12).max(mp.x + 12));
+            let y = raw_y.clamp(mp.y + 12, (mp.y + ms.height as i32 - phys_h - 12).max(mp.y + 12));
+            PhysicalPosition::new(x, y)
+        })
+    };
+
+    if let Some(win) = app.get_webview_window(TOAST_LABEL) {
+        if let Some(pos) = target_pos {
+            let _ = win.set_position(Position::Physical(pos));
+        }
+        let _ = win.set_ignore_cursor_events(true);
+        show_window_no_activate(&win);
+        let _ = app.emit("toast:show", payload);
+        return Ok(());
+    }
+
+    let _kicker = MainThreadPumpKicker::start();
+    let win = WebviewWindowBuilder::new(app, TOAST_LABEL, WebviewUrl::App("toast.html".into()))
+        .title("LiteKit 提示")
+        .visible(false)
+        .inner_size(win_w, win_h)
+        .decorations(false)
+        .shadow(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .build()
+        .map_err(|e| format!("创建提示浮窗失败: {e}"))?;
+    drop(_kicker);
+
+    disable_dwm_transitions(&win);
+    let _ = win.set_ignore_cursor_events(true);
+    if let Some(pos) = target_pos {
+        let _ = win.set_position(Position::Physical(pos));
+    }
+    show_window_no_activate(&win);
+    let _ = app.emit("toast:show", payload);
+    Ok(())
+}
+
+pub fn close_toast_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(TOAST_LABEL) {
+        let _ = win.close();
+    }
+}
+
+/// 弹出轻量自动消失提示：
+/// - 若 LiteKit 主界面处于可见未最小化状态，直接在主界面内部区域展示内嵌提示条（跟随窗口、可正常截图）；
+/// - 仅在主界面已最小化或收起至托盘/迷你栏时，才在迷你栏或光标旁弹出轻量浮窗。
+pub fn show_toast_popup(
+    app: &AppHandle,
+    kind: &str,
+    message: impl Into<String>,
+    duration_ms: u64,
+) {
+    let msg = message.into();
+    if msg.trim().is_empty() {
+        return;
+    }
+    let state = app.state::<crate::AppState>();
+    let id = state.toast_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let payload = ToastPayload {
+        id,
+        kind: kind.to_string(),
+        message: msg,
+        duration_ms,
+    };
+    if let Ok(mut guard) = state.latest_toast.lock() {
+        *guard = Some(payload.clone());
+    }
+
+    let settings_visible = app
+        .get_webview_window(SETTINGS_LABEL)
+        .map(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+        .unwrap_or(false);
+
+    if settings_visible {
+        let _ = app.emit("toast:in-app", &payload);
+        let app_clean = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            close_toast_window(&app_clean);
+        });
+        return;
+    }
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let app_main = app_handle.clone();
+        let payload_main = payload.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let _ = open_or_update_toast_window(&app_main, &payload_main);
+        });
+
+        tokio::time::sleep(Duration::from_millis(duration_ms.saturating_add(280))).await;
+
+        let cur_epoch = app_handle
+            .state::<crate::AppState>()
+            .toast_epoch
+            .load(Ordering::SeqCst);
+        if cur_epoch == id {
+            let app_close = app_handle.clone();
+            let _ = app_handle.run_on_main_thread(move || {
+                close_toast_window(&app_close);
+            });
+        }
+    });
+}

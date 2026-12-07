@@ -1,0 +1,26 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Runtime downloaded models & local user captures
+models/
+recordings/
+screenshots/
+
+# Environment & signing secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Logs & OS / editor junk
+*.log
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

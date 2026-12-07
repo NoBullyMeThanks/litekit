@@ -1,0 +1,60 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleAvailability {
+    Active,
+    Planned,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolDescriptor {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub default_hotkey: Option<String>,
+    pub phase: String,
+    pub availability: ModuleAvailability,
+    pub shared_engines: Vec<String>,
+}
+
+pub fn builtin_toolbox_descriptors() -> Vec<ToolDescriptor> {
+    vec![
+        ToolDescriptor {
+            id: "realtime-subtitle".into(),
+            name: "实时字幕".into(),
+            description: "系统声音实时转双语字幕".into(),
+            default_hotkey: Some("Alt+S".into()),
+            phase: "已就绪".into(),
+            availability: ModuleAvailability::Active,
+            shared_engines: vec![],
+        },
+        ToolDescriptor {
+            id: "screenshot-annotate".into(),
+            name: "截图与识字".into(),
+            description: "框选截图、标注贴图、识字翻译与硬字幕追踪".into(),
+            default_hotkey: Some("Alt+A".into()),
+            phase: "已就绪".into(),
+            availability: ModuleAvailability::Active,
+            shared_engines: vec![],
+        },
+        ToolDescriptor {
+            id: "lightweight-recorder".into(),
+            name: "轻量录屏".into(),
+            description: "区域录屏导出 MP4 / GIF".into(),
+            default_hotkey: Some("Alt+V".into()),
+            phase: "已就绪".into(),
+            availability: ModuleAvailability::Active,
+            shared_engines: vec![],
+        },
+        ToolDescriptor {
+            id: "dictionary".into(),
+            name: "轻量词典".into(),
+            description: "划词查词、音标发音、双语例句".into(),
+            default_hotkey: Some("Alt+D".into()),
+            phase: "已就绪".into(),
+            availability: ModuleAvailability::Active,
+            shared_engines: vec![],
+        },
+    ]
+}

@@ -1,0 +1,666 @@
+use std::borrow::Cow;
+use std::fs;
+use std::path::PathBuf;
+
+use arboard::{Clipboard, ImageData};
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use xcap::Monitor;
+
+use crate::core::local::manager::resolve_models_root;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedWindowRect {
+    /// 相对当前显示器左上角的物理像素坐标
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapturedScreenMeta {
+    pub monitor_idx: usize,
+    pub width: u32,
+    pub height: u32,
+    pub monitor_x: i32,
+    pub monitor_y: i32,
+    pub scale_factor: f32,
+    pub is_cursor_monitor: bool,
+    pub initial_cursor_x: Option<i32>,
+    pub initial_cursor_y: Option<i32>,
+    pub windows: Vec<DetectedWindowRect>,
+}
+
+pub struct CapturedScreen {
+    pub meta: CapturedScreenMeta,
+    pub rgba_bytes: Vec<u8>,
+}
+
+#[cfg(windows)]
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut pt = POINT { x: 0, y: 0 };
+    let ok = unsafe { GetCursorPos(&mut pt) };
+    if ok != 0 {
+        Some((pt.x, pt.y))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    None
+}
+
+/// 按 Z 轴顺序（从最前到最后）枚举当前屏幕上所有真实可见的软件顶层窗口物理边界。
+/// 使用 `DWMWA_EXTENDED_FRAME_BOUNDS` 剔除 Windows 10/11 不可见阴影边框，并过滤 DWM 隐匿（Cloaked）窗口与桌面宿主窗口。
+#[cfg(windows)]
+fn enumerate_visible_window_rects() -> Vec<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetLayeredWindowAttributes, GetWindowLongW, GetWindowRect,
+        GetWindowTextLengthW, IsIconic, IsWindowVisible, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let out = &mut *(lparam as *mut Vec<(i32, i32, i32, i32)>);
+
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return 1;
+        }
+
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW) != 0 || (ex_style & WS_EX_TRANSPARENT) != 0 {
+            return 1;
+        }
+
+        // 跳过全透明的隐形分层窗口
+        if (ex_style & WS_EX_LAYERED) != 0 {
+            let mut alpha: u8 = 255;
+            let mut flags: u32 = 0;
+            if GetLayeredWindowAttributes(hwnd, std::ptr::null_mut(), &mut alpha, &mut flags) != 0
+                && (flags & LWA_ALPHA) != 0
+                && alpha == 0
+            {
+                return 1;
+            }
+        }
+
+        // 跳过 Windows 10/11 DWM Cloaked 窗口（其他虚拟桌面、挂起的 UWP 窗口等）
+        let mut cloaked: u32 = 0;
+        let hr_cloak = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        if hr_cloak == 0 && cloaked != 0 {
+            return 1;
+        }
+
+        // 过滤桌面宿主与系统壳层透明宿主窗口
+        let mut class_buf = [0u16; 128];
+        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if class_len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if matches!(
+                class_name.as_str(),
+                "Progman"
+                    | "WorkerW"
+                    | "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
+                    | "DummyDWMListenerWindow"
+                    | "EdgeUiInputTopWndClass"
+                    | "ForegroundStaging"
+                    | "NativeHWNDHost"
+                    | "MSCTFIME UI"
+                    | "IME"
+                    | "tooltips_class32"
+            ) {
+                return 1;
+            }
+            if class_name == "Windows.UI.Core.CoreWindow" && GetWindowTextLengthW(hwnd) == 0 {
+                return 1;
+            }
+        }
+
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let hr_rect = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            &mut rect as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        );
+        if hr_rect != 0 && GetWindowRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w >= 32 && h >= 32 {
+            out.push((rect.left, rect.top, rect.right, rect.bottom));
+        }
+
+        1
+    }
+
+    let mut rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(64);
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), &mut rects as *mut _ as LPARAM);
+    }
+    rects
+}
+
+#[cfg(not(windows))]
+fn enumerate_visible_window_rects() -> Vec<(i32, i32, i32, i32)> {
+    Vec::new()
+}
+
+/// 捕获全部已连接显示器的原生分辨率定格帧，并同步快照当前屏幕上的可见软件窗口边界（供截图悬停智能识别）。
+pub fn capture_all_monitors() -> Result<Vec<CapturedScreen>, String> {
+    let monitors = Monitor::all().map_err(|e| format!("枚举显示器失败: {e}"))?;
+    if monitors.is_empty() {
+        return Err("未检测到可用显示器".into());
+    }
+
+    let cursor_pos = get_cursor_pos();
+    let global_windows = enumerate_visible_window_rects();
+    let mut results = Vec::with_capacity(monitors.len());
+
+    for (idx, monitor) in monitors.into_iter().enumerate() {
+        let monitor_x = monitor.x().unwrap_or(0);
+        let monitor_y = monitor.y().unwrap_or(0);
+        let scale_factor = monitor.scale_factor().unwrap_or(1.0).max(0.5);
+
+        let rgba = monitor
+            .capture_image()
+            .map_err(|e| format!("捕获显示器 #{idx} 画面失败: {e}"))?;
+        let width = rgba.width();
+        let height = rgba.height();
+        let mon_right = monitor_x + width as i32;
+        let mon_bottom = monitor_y + height as i32;
+
+        let is_cursor_monitor = cursor_pos
+            .map(|(cx, cy)| cx >= monitor_x && cx < mon_right && cy >= monitor_y && cy < mon_bottom)
+            .unwrap_or_else(|| monitor.is_primary().unwrap_or(idx == 0));
+
+        let (initial_cursor_x, initial_cursor_y) = if is_cursor_monitor {
+            cursor_pos
+                .map(|(cx, cy)| (Some(cx - monitor_x), Some(cy - monitor_y)))
+                .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+
+        // 将与当前显示器相交的可见窗口裁剪并转换为本屏局部物理坐标（保留 Z 轴先后顺序）
+        let mut local_windows = Vec::new();
+        for &(l, t, r, b) in &global_windows {
+            let il = l.max(monitor_x);
+            let it = t.max(monitor_y);
+            let ir = r.min(mon_right);
+            let ib = b.min(mon_bottom);
+            if ir - il >= 32 && ib - it >= 32 {
+                local_windows.push(DetectedWindowRect {
+                    x: il - monitor_x,
+                    y: it - monitor_y,
+                    w: (ir - il) as u32,
+                    h: (ib - it) as u32,
+                });
+            }
+        }
+
+        // 直接保留原生 RGBA8 像素帧，省去双屏 20MB+ PNG 编码与前端解码/GPU回读耗时
+        let rgba_bytes = rgba.into_raw();
+
+        results.push(CapturedScreen {
+            meta: CapturedScreenMeta {
+                monitor_idx: idx,
+                width,
+                height,
+                monitor_x,
+                monitor_y,
+                scale_factor,
+                is_cursor_monitor,
+                initial_cursor_x,
+                initial_cursor_y,
+                windows: local_windows,
+            },
+            rgba_bytes,
+        });
+    }
+
+    // 确保至少有一块屏幕标记为初始聚焦屏
+    if !results.iter().any(|r| r.meta.is_cursor_monitor) {
+        if let Some(first) = results.first_mut() {
+            first.meta.is_cursor_monitor = true;
+        }
+    }
+
+    Ok(results)
+}
+
+/// 将 PNG 图像直接写入 Windows 系统剪贴板（微信/QQ/文档可直接 Ctrl+V 粘贴）。
+pub fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
+    let img = image::load_from_memory(png_bytes)
+        .map_err(|e| format!("解码截图 PNG 失败: {e}"))?
+        .to_rgba8();
+    let width = img.width() as usize;
+    let height = img.height() as usize;
+
+    let mut clipboard = Clipboard::new().map_err(|e| format!("打开系统剪贴板失败: {e}"))?;
+    clipboard
+        .set_image(ImageData {
+            width,
+            height,
+            bytes: Cow::Borrowed(img.as_raw()),
+        })
+        .map_err(|e| format!("写入剪贴板图像失败: {e}"))?;
+    Ok(())
+}
+
+/// 将纯文本写入 Windows 系统剪贴板（用于 OCR 原文 / 译文一键复制）。
+pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    let mut clipboard = Clipboard::new().map_err(|e| format!("打开系统剪贴板失败: {e}"))?;
+    clipboard
+        .set_text(text.to_string())
+        .map_err(|e| format!("写入剪贴板文本失败: {e}"))?;
+    Ok(())
+}
+
+/// 极速局部区域抓取（直接 Win32 GDI BitBlt 仅拷贝目标小矩形，单次耗时约 1~2ms，适合硬字幕实时追踪）。
+#[cfg(windows)]
+pub fn capture_region_rgba(x: i32, y: i32, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits,
+        GetWindowDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
+        SRCCOPY,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+    if width == 0 || height == 0 {
+        return Err("抓屏区域宽高无效".into());
+    }
+    let w = width as i32;
+    let h = height as i32;
+
+    unsafe {
+        let hwnd = GetDesktopWindow();
+        let hdc_screen = GetWindowDC(hwnd);
+        if hdc_screen.is_null() {
+            return Err("获取桌面 DC 失败".into());
+        }
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        if hdc_mem.is_null() {
+            ReleaseDC(hwnd, hdc_screen);
+            return Err("创建内存 DC 失败".into());
+        }
+        let h_bmp = CreateCompatibleBitmap(hdc_screen, w, h);
+        if h_bmp.is_null() {
+            DeleteDC(hdc_mem);
+            ReleaseDC(hwnd, hdc_screen);
+            return Err("创建兼容位图失败".into());
+        }
+
+        let prev = SelectObject(hdc_mem, h_bmp);
+        let ok = BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, SRCCOPY);
+        if ok == 0 {
+            SelectObject(hdc_mem, prev);
+            DeleteObject(h_bmp);
+            DeleteDC(hdc_mem);
+            ReleaseDC(hwnd, hdc_screen);
+            return Err("BitBlt 局部抓屏失败".into());
+        }
+
+        let buf_len = (width as usize) * (height as usize) * 4;
+        let mut buf = vec![0u8; buf_len];
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 0, // BI_RGB
+            biSizeImage: buf_len as u32,
+            ..std::mem::zeroed()
+        };
+
+        let scan_lines = GetDIBits(
+            hdc_mem,
+            h_bmp,
+            0,
+            height,
+            buf.as_mut_ptr() as *mut _,
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+
+        SelectObject(hdc_mem, prev);
+        DeleteObject(h_bmp);
+        DeleteDC(hdc_mem);
+        ReleaseDC(hwnd, hdc_screen);
+
+        if scan_lines == 0 {
+            return Err("GetDIBits 读取局部像素失败".into());
+        }
+
+        // GDI 输出为 BGRA，原地转换为 RGBA8
+        for px in buf.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        Ok(buf)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn capture_region_rgba(_x: i32, _y: i32, _width: u32, _height: u32) -> Result<Vec<u8>, String> {
+    Err("当前平台暂不支持局部快速抓屏".into())
+}
+
+/// 录屏专用局部区域抓取（可选合成系统鼠标光标、可选硬件 GDI `HALFTONE` 缩放到目标分辨率，零句柄泄漏）：
+/// - `bottom_up = true`：输出原生底向上 BGRA32，直接零拷贝喂给 Windows Media Foundation `RGB32` 编码器；
+/// - `bottom_up = false`：输出顶向下 RGBA8，供 GIF 编码器直接使用。
+#[cfg(windows)]
+pub fn capture_region_for_recording(
+    x: i32,
+    y: i32,
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    show_cursor: bool,
+    bottom_up: bool,
+) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits,
+        GetWindowDC, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
+        BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DrawIconEx, GetCursorInfo, GetDesktopWindow, GetIconInfo, CURSORINFO, CURSOR_SHOWING,
+        DI_NORMAL, ICONINFO,
+    };
+
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return Err("录屏区域宽高无效".into());
+    }
+    let sw = src_w as i32;
+    let sh = src_h as i32;
+    let dw = dst_w as i32;
+    let dh = dst_h as i32;
+    let needs_scale = src_w != dst_w || src_h != dst_h;
+
+    unsafe {
+        let hwnd = GetDesktopWindow();
+        let hdc_screen = GetWindowDC(hwnd);
+        if hdc_screen.is_null() {
+            return Err("获取桌面 DC 失败".into());
+        }
+        let hdc_src = CreateCompatibleDC(hdc_screen);
+        if hdc_src.is_null() {
+            ReleaseDC(hwnd, hdc_screen);
+            return Err("创建内存 DC 失败".into());
+        }
+        let h_bmp_src = CreateCompatibleBitmap(hdc_screen, sw, sh);
+        if h_bmp_src.is_null() {
+            DeleteDC(hdc_src);
+            ReleaseDC(hwnd, hdc_screen);
+            return Err("创建兼容位图失败".into());
+        }
+
+        let prev_src = SelectObject(hdc_src, h_bmp_src);
+        let ok = BitBlt(hdc_src, 0, 0, sw, sh, hdc_screen, x, y, SRCCOPY);
+        if ok == 0 {
+            SelectObject(hdc_src, prev_src);
+            DeleteObject(h_bmp_src);
+            DeleteDC(hdc_src);
+            ReleaseDC(hwnd, hdc_screen);
+            return Err("BitBlt 录屏抓帧失败".into());
+        }
+
+        // 将当前可见系统鼠标光标精准合成到录屏帧中（自动释放 GetIconInfo 分配的位图句柄）
+        if show_cursor {
+            let mut ci: CURSORINFO = std::mem::zeroed();
+            ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+            if GetCursorInfo(&mut ci) != 0
+                && (ci.flags & CURSOR_SHOWING) != 0
+                && !ci.hCursor.is_null()
+            {
+                let mut ii: ICONINFO = std::mem::zeroed();
+                let (hx, hy) = if GetIconInfo(ci.hCursor, &mut ii) != 0 {
+                    if !ii.hbmMask.is_null() {
+                        DeleteObject(ii.hbmMask);
+                    }
+                    if !ii.hbmColor.is_null() {
+                        DeleteObject(ii.hbmColor);
+                    }
+                    (ii.xHotspot as i32, ii.yHotspot as i32)
+                } else {
+                    (0, 0)
+                };
+                let cx = ci.ptScreenPos.x - x - hx;
+                let cy = ci.ptScreenPos.y - y - hy;
+                if cx > -64 && cx < sw + 64 && cy > -64 && cy < sh + 64 {
+                    let _ = DrawIconEx(
+                        hdc_src,
+                        cx,
+                        cy,
+                        ci.hCursor,
+                        0,
+                        0,
+                        0,
+                        std::ptr::null_mut(),
+                        DI_NORMAL,
+                    );
+                }
+            }
+        }
+
+        let buf_len = (dst_w as usize) * (dst_h as usize) * 4;
+        let mut buf = vec![0u8; buf_len];
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: dw,
+            biHeight: if bottom_up { dh } else { -dh },
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 0,
+            biSizeImage: buf_len as u32,
+            ..std::mem::zeroed()
+        };
+
+        let scan_lines = if needs_scale {
+            let hdc_dst = CreateCompatibleDC(hdc_screen);
+            let h_bmp_dst = if !hdc_dst.is_null() {
+                CreateCompatibleBitmap(hdc_screen, dw, dh)
+            } else {
+                std::ptr::null_mut()
+            };
+            let lines = if !hdc_dst.is_null() && !h_bmp_dst.is_null() {
+                let prev_dst = SelectObject(hdc_dst, h_bmp_dst);
+                SetStretchBltMode(hdc_dst, HALFTONE as i32);
+                SetBrushOrgEx(hdc_dst, 0, 0, std::ptr::null_mut());
+                let stretched = StretchBlt(hdc_dst, 0, 0, dw, dh, hdc_src, 0, 0, sw, sh, SRCCOPY);
+                let res = if stretched != 0 {
+                    GetDIBits(
+                        hdc_dst,
+                        h_bmp_dst,
+                        0,
+                        dst_h,
+                        buf.as_mut_ptr() as *mut _,
+                        &mut bmi,
+                        DIB_RGB_COLORS,
+                    )
+                } else {
+                    0
+                };
+                SelectObject(hdc_dst, prev_dst);
+                res
+            } else {
+                0
+            };
+            if !h_bmp_dst.is_null() {
+                DeleteObject(h_bmp_dst);
+            }
+            if !hdc_dst.is_null() {
+                DeleteDC(hdc_dst);
+            }
+            lines
+        } else {
+            GetDIBits(
+                hdc_src,
+                h_bmp_src,
+                0,
+                dst_h,
+                buf.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+
+        SelectObject(hdc_src, prev_src);
+        DeleteObject(h_bmp_src);
+        DeleteDC(hdc_src);
+        ReleaseDC(hwnd, hdc_screen);
+
+        if scan_lines == 0 {
+            return Err("GetDIBits 读取录屏像素失败".into());
+        }
+
+        if !bottom_up {
+            for px in buf.chunks_exact_mut(4) {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+        }
+        Ok(buf)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn capture_region_for_recording(
+    _x: i32,
+    _y: i32,
+    _src_w: u32,
+    _src_h: u32,
+    _dst_w: u32,
+    _dst_h: u32,
+    _show_cursor: bool,
+    _bottom_up: bool,
+) -> Result<Vec<u8>, String> {
+    Err("当前平台暂不支持局部录屏抓帧".into())
+}
+
+/// 默认数据根目录（与 models 同级，绝不占用 C 盘）。
+pub fn default_app_data_root() -> PathBuf {
+    resolve_models_root()
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn resolve_screenshots_dir_with(custom: Option<&str>) -> Result<PathBuf, String> {
+    let dir = custom
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_app_data_root().join("screenshots"));
+    fs::create_dir_all(&dir).map_err(|e| format!("创建截图目录失败: {e}"))?;
+    Ok(dir)
+}
+
+pub fn resolve_recordings_dir_with(custom: Option<&str>) -> Result<PathBuf, String> {
+    let dir = custom
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_app_data_root().join("recordings"));
+    fs::create_dir_all(&dir).map_err(|e| format!("创建录屏目录失败: {e}"))?;
+    Ok(dir)
+}
+
+/// 定位录屏输出目录（默认与 models 同级的 `recordings/`，支持用户自定义目录）。
+pub fn resolve_recordings_dir() -> Result<PathBuf, String> {
+    resolve_recordings_dir_with(None)
+}
+
+/// 将 PNG 截图保存到目标截图目录（支持用户自定义路径，默认不占用 C 盘），返回完整文件路径。
+pub fn save_png_to_disk(png_bytes: &[u8], custom_dir: Option<&str>) -> Result<String, String> {
+    let save_dir = resolve_screenshots_dir_with(custom_dir)?;
+    let filename = format!("LiteKit_{}.png", Local::now().format("%Y%m%d_%H%M%S"));
+    let full_path = save_dir.join(filename);
+    fs::write(&full_path, png_bytes).map_err(|e| format!("保存截图文件失败: {e}"))?;
+    Ok(full_path.display().to_string())
+}
+
+/// 调用 Windows 11 原生现代文件夹选择对话框（`IFileOpenDialog + FOS_PICKFOLDERS`），零外部依赖。
+#[cfg(windows)]
+pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    unsafe {
+        let com_inited = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let res = (|| -> Result<Option<String>, String> {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("打开目录选择器失败: {e}"))?;
+            let opts = dialog
+                .GetOptions()
+                .map_err(|e| format!("读取目录选择器选项失败: {e}"))?;
+            dialog
+                .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+                .map_err(|e| format!("设置目录选择器选项失败: {e}"))?;
+            if !title.is_empty() {
+                let title_h = HSTRING::from(title);
+                let _ = dialog.SetTitle(&title_h);
+            }
+            match dialog.Show(None) {
+                Ok(()) => {
+                    let item = dialog
+                        .GetResult()
+                        .map_err(|e| format!("读取所选目录失败: {e}"))?;
+                    let pwstr = item
+                        .GetDisplayName(SIGDN_FILESYSPATH)
+                        .map_err(|e| format!("解析所选目录路径失败: {e}"))?;
+                    let path_str = pwstr
+                        .to_string()
+                        .map_err(|e| format!("转换目录路径失败: {e}"))?;
+                    CoTaskMemFree(Some(pwstr.0 as *const _));
+                    Ok(Some(path_str))
+                }
+                Err(_) => Ok(None), // 用户取消选择
+            }
+        })();
+        if com_inited {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+#[cfg(not(windows))]
+pub fn pick_folder_dialog(_title: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}

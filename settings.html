@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LiteKit 设置与工具箱</title>
+    <script>
+      (function () {
+        try {
+          var t = new URLSearchParams(window.location.search).get('theme');
+          var theme = t === 'light' ? 'light' : 'dark';
+          var bg = theme === 'light' ? '#fafbfd' : '#0b0d13';
+          document.documentElement.setAttribute('data-theme', theme);
+          document.documentElement.style.backgroundColor = bg;
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="overflow-hidden">
+    <div id="root"></div>
+    <script type="module" src="/src/settings/main.tsx"></script>
+  </body>
+</html>
