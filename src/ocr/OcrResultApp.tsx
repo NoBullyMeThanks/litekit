@@ -60,7 +60,6 @@ export function OcrResultApp() {
   };
 
   const handleReselect = async () => {
-    await invoke('close_ocr_result').catch(() => {});
     await invoke('start_ocr_selector', { hideSettings: false }).catch(() => {});
   };
 
@@ -71,7 +70,7 @@ export function OcrResultApp() {
   return (
     <div data-theme={theme} className="w-full h-full p-1.5">
       <div
-        className={`w-full h-full rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden transition-colors duration-200 ${
+        className={`w-full h-full rounded-2xl border flex flex-col overflow-hidden transition-colors duration-200 ${
           isLight
             ? 'bg-white/95 border-slate-900/12 text-slate-900'
             : 'bg-[#0e1015]/94 border-white/14 text-zinc-100'
@@ -117,7 +116,7 @@ export function OcrResultApp() {
                   ? 'text-slate-600 hover:bg-slate-900/[0.06] hover:text-slate-900'
                   : 'text-zinc-300 hover:bg-white/10'
               }`}
-              title="重新框选 (Alt+O)"
+              title="重新框选截图识字"
             >
               <ScanText className="w-3 h-3 text-cyan-500" />
               重选

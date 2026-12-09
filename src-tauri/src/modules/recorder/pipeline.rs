@@ -5,11 +5,12 @@ use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use chrono::Local;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::core::capture::{capture_region_for_recording, resolve_recordings_dir_with};
+use crate::core::capture::{
+    capture_region_for_recording, resolve_recordings_dir_with, unique_timestamped_path,
+};
 use crate::core::settings::RecorderResolution;
 use crate::modules::recorder::gif_encoder::GifFileEncoder;
 use crate::modules::recorder::mp4_encoder::Mp4FileEncoder;
@@ -132,8 +133,7 @@ where
         RecordingFormat::Mp4 => "mp4",
         RecordingFormat::Gif => "gif",
     };
-    let filename = format!("LiteKit_{}.{ext}", Local::now().format("%Y%m%d_%H%M%S"));
-    let output_path = rec_dir.join(filename);
+    let output_path = unique_timestamped_path(&rec_dir, "LiteKit", ext);
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let paused_flag = Arc::new(AtomicBool::new(false));

@@ -247,9 +247,19 @@ pub async fn open_media_dir(state: State<'_, AppState>, kind: String) -> Result<
 }
 
 #[tauri::command]
-pub async fn pick_directory(title: Option<String>) -> Result<Option<String>, String> {
+pub async fn pick_directory(
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
     let title_str = title.unwrap_or_else(|| "选择保存目录".into());
-    tokio::task::spawn_blocking(move || pick_folder_dialog(&title_str))
+    #[cfg(windows)]
+    let owner_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    let owner_hwnd: Option<isize> = {
+        let _ = &window;
+        None
+    };
+    tokio::task::spawn_blocking(move || pick_folder_dialog(&title_str, owner_hwnd))
         .await
         .map_err(|e| format!("目录选择线程异常: {e}"))?
 }

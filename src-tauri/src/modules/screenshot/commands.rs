@@ -1,17 +1,20 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::ipc::Response;
+use serde::Deserialize;
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::core::capture::{
-    capture_all_monitors, copy_png_to_clipboard, save_png_to_disk, CapturedScreenMeta,
+    capture_all_monitors, copy_png_to_clipboard, copy_rgba_to_clipboard, save_png_to_disk,
+    CapturedScreenMeta,
 };
 use crate::core::window::{
     close_all_selector_windows, close_pin_window_by_label, focus_window_safely,
     has_open_selector_windows, open_pin_window_physical, open_selector_window, show_toast_popup,
-    SETTINGS_LABEL,
+    show_window_no_activate, SELECTOR_PREFIX, SETTINGS_LABEL,
 };
 use crate::AppState;
 
@@ -21,6 +24,44 @@ impl Drop for CaptureBusyGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+
+#[derive(Deserialize)]
+pub struct CaptureCrop {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ScreenshotRegion {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) w: u32,
+    pub(crate) h: u32,
+}
+
+pub(crate) fn screenshot_png(body: &InvokeBody) -> Result<Vec<u8>, String> {
+    let bytes = match body {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        // 自定义协议不可用时，Tauri 会回退到 JSON 消息。
+        InvokeBody::Json(body) => Vec::<u8>::deserialize(body.get("pngBytes").unwrap_or(body))
+            .map_err(|e| format!("读取截图数据失败: {e}"))?,
+    };
+    if bytes.is_empty() {
+        return Err("截图数据为空".into());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn screenshot_region(request: &Request<'_>) -> Result<ScreenshotRegion, String> {
+    let region = request
+        .headers()
+        .get("x-litekit-screenshot-region")
+        .and_then(|header| header.to_str().ok())
+        .ok_or("缺少截图区域坐标")?;
+    serde_json::from_str(region).map_err(|e| format!("读取截图区域坐标失败: {e}"))
 }
 
 pub async fn start_screenshot_internal(
@@ -71,7 +112,7 @@ pub async fn start_selector_with_mode(
         let mut guard = state.pending_captures.lock().await;
         guard.clear();
         for cap in captures {
-            guard.insert(cap.meta.monitor_idx, cap);
+            guard.insert(cap.meta.monitor_idx, Arc::new(cap));
         }
     }
 
@@ -85,7 +126,16 @@ pub async fn start_selector_with_mode(
         let mode_cur = mode_owned.clone();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         app.run_on_main_thread(move || {
-            let res = open_selector_window(&app_main, session_id, &meta, &mode_cur);
+            let res = if app_main
+                .state::<AppState>()
+                .capture_session
+                .load(Ordering::Acquire)
+                == session_id
+            {
+                open_selector_window(&app_main, session_id, &meta, &mode_cur)
+            } else {
+                Ok(())
+            };
             let _ = done_tx.send(res);
         })
         .map_err(|e| format!("调度主线程创建选区窗口失败: {e}"))?;
@@ -147,26 +197,122 @@ pub async fn get_capture_image(
 pub async fn cancel_screenshot(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     {
         let mut guard = state.pending_captures.lock().await;
+        state.capture_session.fetch_add(1, Ordering::AcqRel);
         guard.clear();
     }
     close_all_selector_windows(&app);
     Ok(())
 }
 
+fn selector_monitor(window: &WebviewWindow, session: u64) -> Result<usize, String> {
+    window
+        .label()
+        .strip_prefix(&format!("{SELECTOR_PREFIX}{session}-"))
+        .and_then(|index| index.parse().ok())
+        .ok_or_else(|| "此截图选区已关闭".into())
+}
+
+async fn finish_screenshot<T: Send + 'static>(
+    app: &AppHandle,
+    state: &AppState,
+    window: &WebviewWindow,
+    session: u64,
+    write: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    selector_monitor(window, session)?;
+    if state.capture_session.load(Ordering::Acquire) != session {
+        return Err("此截图选区已关闭".into());
+    }
+    let prefix = format!("{SELECTOR_PREFIX}{session}-");
+    let windows: Vec<_> = app
+        .webview_windows()
+        .into_values()
+        .filter(|window| window.label().starts_with(&prefix))
+        .collect();
+    for selector in &windows {
+        let _ = selector.hide();
+    }
+
+    match tokio::task::spawn_blocking(write)
+        .await
+        .map_err(|e| format!("写入截图线程异常: {e}"))
+        .and_then(|result| result)
+    {
+        Ok(result) => {
+            {
+                let mut captures = state.pending_captures.lock().await;
+                if state
+                    .capture_session
+                    .compare_exchange(session, session + 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    captures.clear();
+                }
+            }
+            for selector in app.webview_windows().into_values() {
+                if selector.label().starts_with(&prefix) {
+                    let _ = selector.close();
+                }
+            }
+            Ok(result)
+        }
+        Err(error) => {
+            let app_main = app.clone();
+            let origin = window.clone();
+            let _ = app.run_on_main_thread(move || {
+                if app_main.state::<AppState>().capture_session.load(Ordering::Acquire) == session {
+                    for selector in &windows {
+                        if selector.label() != origin.label() {
+                            show_window_no_activate(selector);
+                        }
+                    }
+                    focus_window_safely(&origin);
+                }
+            });
+            Err(error)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn copy_screenshot(
     app: AppHandle,
     state: State<'_, AppState>,
-    png_bytes: Vec<u8>,
+    window: WebviewWindow,
+    request: Request<'_>,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || copy_png_to_clipboard(&png_bytes))
+    let png_bytes = screenshot_png(request.body())?;
+    let session = state.capture_session.load(Ordering::Acquire);
+    finish_screenshot(&app, &state, &window, session, move || {
+        copy_png_to_clipboard(&png_bytes)
+    })
+    .await?;
+    show_toast_popup(&app, "ok", "已复制到剪贴板", 1600);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn copy_screenshot_pixels(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    crop: CaptureCrop,
+) -> Result<(), String> {
+    let session = state.capture_session.load(Ordering::Acquire);
+    let monitor = selector_monitor(&window, session)?;
+    let frame = state
+        .pending_captures
+        .lock()
         .await
-        .map_err(|e| format!("写入剪贴板线程异常: {e}"))??;
-    {
-        let mut guard = state.pending_captures.lock().await;
-        guard.clear();
-    }
-    close_all_selector_windows(&app);
+        .get(&monitor)
+        .cloned()
+        .ok_or("找不到已冻结的截图画面")?;
+
+    finish_screenshot(&app, &state, &window, session, move || {
+        let pixels = frame.crop_rgba(crop.x, crop.y, crop.w, crop.h)?;
+        copy_rgba_to_clipboard(crop.w, crop.h, &pixels)
+    })
+    .await?;
     show_toast_popup(&app, "ok", "已复制到剪贴板", 1600);
     Ok(())
 }
@@ -175,18 +321,16 @@ pub async fn copy_screenshot(
 pub async fn save_screenshot(
     app: AppHandle,
     state: State<'_, AppState>,
-    png_bytes: Vec<u8>,
+    window: WebviewWindow,
+    request: Request<'_>,
 ) -> Result<String, String> {
+    let png_bytes = screenshot_png(request.body())?;
+    let session = state.capture_session.load(Ordering::Acquire);
     let custom_dir = state.settings.lock().await.screenshots_dir.clone();
-    let saved_path =
-        tokio::task::spawn_blocking(move || save_png_to_disk(&png_bytes, custom_dir.as_deref()))
-            .await
-            .map_err(|e| format!("保存截图线程异常: {e}"))??;
-    {
-        let mut guard = state.pending_captures.lock().await;
-        guard.clear();
-    }
-    close_all_selector_windows(&app);
+    let saved_path = finish_screenshot(&app, &state, &window, session, move || {
+        save_png_to_disk(&png_bytes, custom_dir.as_deref())
+    })
+    .await?;
     let file_label = Path::new(&saved_path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -199,12 +343,10 @@ pub async fn save_screenshot(
 pub async fn pin_screenshot(
     app: AppHandle,
     state: State<'_, AppState>,
-    png_bytes: Vec<u8>,
-    phys_x: i32,
-    phys_y: i32,
-    phys_w: u32,
-    phys_h: u32,
+    request: Request<'_>,
 ) -> Result<String, String> {
+    let png_bytes = screenshot_png(request.body())?;
+    let region = screenshot_region(&request)?;
     let seq = state.pin_counter.fetch_add(1, Ordering::SeqCst) + 1;
     let pin_id = format!("{seq}");
 
@@ -222,7 +364,14 @@ pub async fn pin_screenshot(
     let pin_id_main = pin_id.clone();
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
     app.run_on_main_thread(move || {
-        let res = open_pin_window_physical(&app_main, &pin_id_main, phys_x, phys_y, phys_w, phys_h);
+        let res = open_pin_window_physical(
+            &app_main,
+            &pin_id_main,
+            region.x,
+            region.y,
+            region.w,
+            region.h,
+        );
         let _ = tx.send(res);
     })
     .map_err(|e| format!("调度主线程创建贴图窗口失败: {e}"))?;
@@ -297,4 +446,21 @@ pub async fn close_pin(
     }
     close_pin_window_by_label(&app, &format!("pin-{pin_id}"));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_ipc_reads_binary_and_json_fallback() {
+        let bytes = vec![137, 80, 78, 71];
+        assert_eq!(screenshot_png(&InvokeBody::Raw(bytes.clone())).unwrap(), bytes);
+        assert_eq!(
+            screenshot_png(&InvokeBody::Json(serde_json::json!([137, 80, 78, 71]))).unwrap(),
+            bytes
+        );
+        assert!(screenshot_png(&InvokeBody::Raw(Vec::new())).is_err());
+        assert!(screenshot_png(&InvokeBody::Json(serde_json::json!([256]))).is_err());
+    }
 }

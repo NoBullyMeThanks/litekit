@@ -78,7 +78,7 @@ export function RecorderBarApp() {
     <div data-theme={theme} className="w-full h-full p-1">
       <div
         onMouseDown={onDragStart}
-        className={`w-full h-full rounded-full border backdrop-blur-xl shadow-2xl px-3 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing transition-colors duration-200 ${
+        className={`w-full h-full rounded-full border px-3 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing transition-colors duration-200 ${
           isLight
             ? 'bg-white/95 border-slate-900/12 text-slate-900'
             : 'bg-[#101217]/94 border-white/14 text-zinc-100'

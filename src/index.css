@@ -90,6 +90,22 @@
     margin: 0;
     padding: 0;
     font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"],
+  .select-text,
+  .select-text * {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  img,
+  a {
+    -webkit-user-drag: none;
   }
 
   /* 高分屏（2K/4K 缩放 >= 125%）启用平滑抗锯齿；1K 100% 屏保留 Windows 原生 ClearType 锐利渲染 */

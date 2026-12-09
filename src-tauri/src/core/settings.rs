@@ -1,8 +1,10 @@
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
+use tracing::warn;
 
 /// 本地语音识别引擎：默认采用纯 CPU 静音「SenseVoice 轻量多语种」，可选保留重型「Whisper Turbo」
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -296,6 +298,95 @@ impl Default for AppSettings {
     }
 }
 
+/// 窗口位置与尺寸记忆（单独保存在 `window_state.json`，避免拖拽窗口时污染用户业务配置）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OverlayPos {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowStateStore {
+    #[serde(default)]
+    pub settings: Option<WindowBounds>,
+    #[serde(default)]
+    pub overlay: Option<OverlayPos>,
+}
+
+/// 原子写入文本文件：先写同目录 `.tmp` 并 `sync_all()`，再原子替换目标文件，
+/// 防止断电或异常退出时将配置文件写坏成半截或空文件。
+pub fn atomic_write_string(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("litekit"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+
+    {
+        let mut f = File::create(&tmp_path).map_err(|e| format!("创建临时配置文件失败: {e}"))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("写入临时配置文件失败: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("刷盘临时配置文件失败: {e}"))?;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+
+        let src_w: Vec<u16> = OsStr::new(&tmp_path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = OsStr::new(path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("原子替换配置文件失败: {err}"));
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        fs::rename(&tmp_path, path).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("替换配置文件失败: {e}")
+        })?;
+    }
+
+    Ok(())
+}
+
 fn settings_file_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
@@ -303,6 +394,35 @@ fn settings_file_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("无法获取配置目录: {e}"))?;
     fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
     Ok(dir.join("settings_v2_local.json"))
+}
+
+fn window_state_file_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("无法获取配置目录: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
+    Ok(dir.join("window_state.json"))
+}
+
+pub fn load_window_state_from_disk(app: &AppHandle) -> WindowStateStore {
+    let Ok(path) = window_state_file_path(app) else {
+        return WindowStateStore::default();
+    };
+    if !path.exists() {
+        return WindowStateStore::default();
+    }
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<WindowStateStore>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_window_state_to_disk(app: &AppHandle, state: &WindowStateStore) -> Result<(), String> {
+    let path = window_state_file_path(app)?;
+    let content =
+        serde_json::to_string_pretty(state).map_err(|e| format!("序列化窗口状态失败: {e}"))?;
+    atomic_write_string(&path, &content)
 }
 
 pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
@@ -326,7 +446,19 @@ pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
     }
     match fs::read_to_string(&path) {
         Ok(content) => {
-            let mut s: AppSettings = serde_json::from_str(&content).unwrap_or_default();
+            let mut s: AppSettings = match serde_json::from_str(&content) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    // 配置文件损坏时先备份，避免直接覆盖丢失用户排查依据
+                    let backup = path.with_extension("json.corrupt.bak");
+                    let _ = fs::copy(&path, &backup);
+                    warn!(
+                        "配置文件解析失败({e})，已备份损坏文件至 {} 并回退默认配置",
+                        backup.display()
+                    );
+                    return AppSettings::default();
+                }
+            };
             let mut dirty = false;
             // Alt+R 与 NVIDIA / AMD 显卡性能统计热键冲突，自动迁移至 Alt+V
             if s.hotkeys.recorder.eq_ignore_ascii_case("Alt+R") {
@@ -365,8 +497,7 @@ pub fn save_settings_to_disk(app: &AppHandle, settings: &AppSettings) -> Result<
     let path = settings_file_path(app)?;
     let content =
         serde_json::to_string_pretty(settings).map_err(|e| format!("序列化配置失败: {e}"))?;
-    fs::write(&path, content).map_err(|e| format!("写入配置文件失败: {e}"))?;
-    Ok(())
+    atomic_write_string(&path, &content)
 }
 
 /// 同步 Windows 当前用户登录开机自启动项（HKCU\Software\Microsoft\Windows\CurrentVersion\Run -> LiteKit）。
@@ -434,4 +565,44 @@ pub fn apply_windows_autostart(enabled: bool) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn apply_windows_autostart(_enabled: bool) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_overwrites_existing_file_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "litekit_atomic_write_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("settings.json");
+
+        atomic_write_string(&path, r#"{"v": 1}"#).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"v": 1}"#);
+
+        atomic_write_string(&path, r#"{"v": 2, "ok": true}"#).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"v": 2, "ok": true}"#);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_state_store_roundtrip() {
+        let state = WindowStateStore {
+            settings: Some(WindowBounds {
+                x: 120,
+                y: 80,
+                width: 960,
+                height: 640,
+                maximized: true,
+            }),
+            overlay: Some(OverlayPos { x: 400, y: 920 }),
+        };
+        let raw = serde_json::to_string(&state).unwrap();
+        let parsed: WindowStateStore = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed, state);
+    }
 }

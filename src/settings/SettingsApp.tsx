@@ -258,7 +258,11 @@ export function SettingsApp() {
   const [modules, setModules] = useState<ToolDescriptor[]>([]);
   const [testingTrans, setTestingTrans] = useState<LocalTranslatorKind | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const lastTitlebarDownRef = useRef<number>(0);
+  const lastTitlebarDownRef = useRef<{ time: number; x: number; y: number }>({
+    time: 0,
+    x: 0,
+    y: 0,
+  });
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
   const [pendingJump, setPendingJump] = useState<{
@@ -782,13 +786,15 @@ export function SettingsApp() {
     if ((e.target as HTMLElement).closest('button')) return;
     if (e.button !== 0) return;
     const now = Date.now();
-    if (e.detail === 2 || now - lastTitlebarDownRef.current < 320) {
-      lastTitlebarDownRef.current = 0;
+    const prev = lastTitlebarDownRef.current;
+    const dist = Math.hypot(e.screenX - prev.x, e.screenY - prev.y);
+    if (e.detail === 2 || (now - prev.time < 320 && dist <= 6)) {
+      lastTitlebarDownRef.current = { time: 0, x: 0, y: 0 };
       e.preventDefault();
       handleToggleMaximize();
       return;
     }
-    lastTitlebarDownRef.current = now;
+    lastTitlebarDownRef.current = { time: now, x: e.screenX, y: e.screenY };
     getCurrentWindow().startDragging().catch(() => {});
   };
 

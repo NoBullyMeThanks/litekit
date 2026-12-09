@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arboard::{Clipboard, ImageData};
 use chrono::Local;
@@ -35,6 +36,54 @@ pub struct CapturedScreenMeta {
 pub struct CapturedScreen {
     pub meta: CapturedScreenMeta,
     pub rgba_bytes: Vec<u8>,
+}
+
+impl CapturedScreen {
+    /// 从冻结画面读取物理像素。取整越过右边或下边时保留透明边缘，与画布裁切一致。
+    pub fn crop_rgba(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Cow<'_, [u8]>, String> {
+        let frame_width = self.meta.width as usize;
+        let frame_height = self.meta.height as usize;
+        let (x, y, width, height) = (x as usize, y as usize, width as usize, height as usize);
+        if x >= frame_width
+            || y >= frame_height
+            || width == 0
+            || height == 0
+            || width > frame_width
+            || height > frame_height
+        {
+            return Err("截图选区超出冻结画面的范围".into());
+        }
+
+        let stride = frame_width * 4;
+        if frame_height.checked_mul(stride) != Some(self.rgba_bytes.len()) {
+            return Err("冻结画面的像素数据不完整".into());
+        }
+        let valid_rows = height.min(frame_height - y);
+        if x == 0 && width == frame_width && valid_rows == height {
+            return Ok(Cow::Borrowed(
+                &self.rgba_bytes[y * stride..(y + height) * stride],
+            ));
+        }
+
+        let row_bytes = width * 4;
+        let valid_bytes = width.min(frame_width - x) * 4;
+        let mut cropped = vec![0; row_bytes * height];
+        for (row, dst) in cropped
+            .chunks_exact_mut(row_bytes)
+            .take(valid_rows)
+            .enumerate()
+        {
+            let start = (y + row) * stride + x * 4;
+            dst[..valid_bytes].copy_from_slice(&self.rgba_bytes[start..start + valid_bytes]);
+        }
+        Ok(Cow::Owned(cropped))
+    }
 }
 
 #[cfg(windows)]
@@ -257,15 +306,16 @@ pub fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
     let img = image::load_from_memory(png_bytes)
         .map_err(|e| format!("解码截图 PNG 失败: {e}"))?
         .to_rgba8();
-    let width = img.width() as usize;
-    let height = img.height() as usize;
+    copy_rgba_to_clipboard(img.width(), img.height(), img.as_raw())
+}
 
+pub fn copy_rgba_to_clipboard(width: u32, height: u32, bytes: &[u8]) -> Result<(), String> {
     let mut clipboard = Clipboard::new().map_err(|e| format!("打开系统剪贴板失败: {e}"))?;
     clipboard
         .set_image(ImageData {
-            width,
-            height,
-            bytes: Cow::Borrowed(img.as_raw()),
+            width: width as usize,
+            height: height as usize,
+            bytes: Cow::Borrowed(bytes),
         })
         .map_err(|e| format!("写入剪贴板图像失败: {e}"))?;
     Ok(())
@@ -599,19 +649,47 @@ pub fn resolve_recordings_dir() -> Result<PathBuf, String> {
     resolve_recordings_dir_with(None)
 }
 
+/// 生成防重名时间戳输出路径（若同秒内已存在同名文件，自动顺延为 `_2`、`_3`...，绝不覆盖旧文件）。
+pub fn unique_timestamped_path(dir: &Path, prefix: &str, ext: &str) -> PathBuf {
+    let ts = Local::now().format("%Y%m%d_%H%M%S");
+    let base = format!("{prefix}_{ts}");
+    let first = dir.join(format!("{base}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for idx in 2..=9999u32 {
+        let candidate = dir.join(format!("{base}_{idx}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{base}_{}.{ext}", Local::now().timestamp_millis()))
+}
+
 /// 将 PNG 截图保存到目标截图目录（支持用户自定义路径，默认不占用 C 盘），返回完整文件路径。
 pub fn save_png_to_disk(png_bytes: &[u8], custom_dir: Option<&str>) -> Result<String, String> {
     let save_dir = resolve_screenshots_dir_with(custom_dir)?;
-    let filename = format!("LiteKit_{}.png", Local::now().format("%Y%m%d_%H%M%S"));
-    let full_path = save_dir.join(filename);
+    let full_path = unique_timestamped_path(&save_dir, "LiteKit", "png");
     fs::write(&full_path, png_bytes).map_err(|e| format!("保存截图文件失败: {e}"))?;
     Ok(full_path.display().to_string())
 }
 
+static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+
+struct PickerOpenGuard;
+
+impl Drop for PickerOpenGuard {
+    fn drop(&mut self) {
+        PICKER_OPEN.store(false, Ordering::Release);
+    }
+}
+
 /// 调用 Windows 11 原生现代文件夹选择对话框（`IFileOpenDialog + FOS_PICKFOLDERS`），零外部依赖。
+/// 绑定父窗口句柄避免被主窗遮挡，并防止重复连点弹出多个模态框。
 #[cfg(windows)]
-pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
+pub fn pick_folder_dialog(title: &str, owner_hwnd: Option<isize>) -> Result<Option<String>, String> {
     use windows::core::HSTRING;
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
@@ -619,6 +697,14 @@ pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
     use windows::Win32::UI::Shell::{
         FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
+
+    if PICKER_OPEN
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let _picker_guard = PickerOpenGuard;
 
     unsafe {
         let com_inited = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
@@ -636,7 +722,10 @@ pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
                 let title_h = HSTRING::from(title);
                 let _ = dialog.SetTitle(&title_h);
             }
-            match dialog.Show(None) {
+            let owner = owner_hwnd
+                .filter(|&raw| raw != 0)
+                .map(|raw| HWND(raw as *mut core::ffi::c_void));
+            match dialog.Show(owner) {
                 Ok(()) => {
                     let item = dialog
                         .GetResult()
@@ -661,6 +750,65 @@ pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
 }
 
 #[cfg(not(windows))]
-pub fn pick_folder_dialog(_title: &str) -> Result<Option<String>, String> {
+pub fn pick_folder_dialog(_title: &str, _owner_hwnd: Option<isize>) -> Result<Option<String>, String> {
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_crop_keeps_pixel_order_and_pads_rounded_screen_edges() {
+        let frame = CapturedScreen {
+            meta: CapturedScreenMeta {
+                monitor_idx: 0,
+                width: 3,
+                height: 2,
+                monitor_x: -3,
+                monitor_y: 0,
+                scale_factor: 1.25,
+                is_cursor_monitor: true,
+                initial_cursor_x: None,
+                initial_cursor_y: None,
+                windows: Vec::new(),
+            },
+            rgba_bytes: (1..=6).flat_map(|red| [red, 0, 0, 255]).collect(),
+        };
+        let full_width = frame.crop_rgba(0, 1, 3, 1).unwrap();
+        assert!(matches!(full_width, Cow::Borrowed(_)));
+        assert_eq!(full_width.as_ref(), &frame.rgba_bytes[12..]);
+
+        assert_eq!(
+            frame.crop_rgba(1, 0, 2, 2).unwrap().as_ref(),
+            &[2, 0, 0, 255, 3, 0, 0, 255, 5, 0, 0, 255, 6, 0, 0, 255]
+        );
+        assert_eq!(
+            frame.crop_rgba(2, 1, 2, 2).unwrap().as_ref(),
+            &[6, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(frame.crop_rgba(3, 0, 1, 1).is_err());
+    }
+
+    #[test]
+    fn unique_timestamped_path_avoids_same_second_collision() {
+        let dir = std::env::temp_dir().join(format!(
+            "litekit_unique_path_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let p1 = unique_timestamped_path(&dir, "LiteKit", "png");
+        fs::write(&p1, b"1").unwrap();
+        let p2 = unique_timestamped_path(&dir, "LiteKit", "png");
+        fs::write(&p2, b"2").unwrap();
+        let p3 = unique_timestamped_path(&dir, "LiteKit", "png");
+
+        assert_ne!(p1, p2);
+        assert_ne!(p2, p3);
+        assert_ne!(p1, p3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

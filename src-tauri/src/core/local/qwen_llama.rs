@@ -99,6 +99,7 @@ impl QwenLlamaTranslator {
         let child = cmd
             .spawn()
             .map_err(|e| format!("启动本地 Qwen2.5 推理进程失败: {e}"))?;
+        crate::core::process_guard::assign_child_to_job(&child);
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))

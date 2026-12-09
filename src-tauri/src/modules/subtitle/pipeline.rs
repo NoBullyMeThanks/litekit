@@ -1,9 +1,11 @@
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Mutex, Notify};
 use tokio_util::sync::CancellationToken;
@@ -117,6 +119,8 @@ struct FinalTextJob {
     captured_at: Instant,
 }
 
+const MAX_PENDING_SUBTITLE_TRANSLATIONS: usize = 4;
+
 /// 启动低延迟动态自适应实时字幕流水线：
 /// WASAPI Loopback -> Silero VAD (人声爆发探测) -> Stage 1 (SenseVoice 纯 CPU / Whisper + 动态端点) -> Stage 2 (零等待原文上屏 + 极速在线/本地翻译)
 pub async fn start_local_pipeline(
@@ -179,7 +183,7 @@ pub async fn start_local_pipeline(
     let preview_audio_notify = Arc::new(Notify::new());
 
     // Stage 2 通道：完整句定稿高优队列 + 当前活跃句草稿单槽
-    let (final_text_tx, mut final_text_rx) = mpsc::channel::<FinalTextJob>(24);
+    let (final_text_tx, final_text_rx) = mpsc::channel::<FinalTextJob>(24);
     let preview_text_slot: Arc<StdMutex<Option<PreviewTextJob>>> = Arc::new(StdMutex::new(None));
     let preview_text_notify = Arc::new(Notify::new());
 
@@ -767,143 +771,20 @@ pub async fn start_local_pipeline(
         }
     });
 
-    // 5. Stage 2：轻量低延迟翻译调度（说话中仅秒出原文字幕零翻译开销；断句定稿瞬间原文先行、译文异步毫秒补齐）
-    let trans_cancel = cancel.clone();
+    // 5. Stage 2：原文直接上屏，等待译文期间继续处理新字幕。
     let trans_engine = translator.clone();
-    let trans_sink = sink.clone();
-    let trans_history = history.clone();
-    let trans_preview_slot = preview_text_slot.clone();
-    let trans_preview_notify = preview_text_notify.clone();
-    tokio::spawn(async move {
-        let mut committed_max_id: u64 = 0;
-        let mut last_preview_id: u64 = 0;
-        let mut last_preview_norm = String::new();
-
-        loop {
-            enum TransWork {
-                Final(FinalTextJob),
-                Preview(PreviewTextJob),
-            }
-
-            let work = tokio::select! {
-                biased;
-                _ = trans_cancel.cancelled() => break,
-                res = final_text_rx.recv() => match res {
-                    Some(job) => TransWork::Final(job),
-                    None => break,
-                },
-                _ = trans_preview_notify.notified() => {
-                    if let Ok(job) = final_text_rx.try_recv() {
-                        TransWork::Final(job)
-                    } else if let Some(p) = trans_preview_slot.lock().ok().and_then(|mut g| g.take()) {
-                        TransWork::Preview(p)
-                    } else {
-                        continue;
-                    }
-                }
-            };
-
-            match work {
-                TransWork::Preview(job) => {
-                    if job.line_id <= committed_max_id || !final_text_rx.is_empty() {
-                        continue;
-                    }
-                    let norm = normalize_for_reuse(&job.source_text);
-                    if norm.is_empty()
-                        || (job.line_id == last_preview_id && norm == last_preview_norm)
-                    {
-                        continue;
-                    }
-                    last_preview_id = job.line_id;
-                    last_preview_norm = norm;
-
-                    // 说话过程中直接将本地识别好的原文毫秒级推送上屏，不调用在线接口或 LLM（省掉 75% 翻译请求与防限流）
-                    let draft_zh = if is_primarily_chinese(&job.source_text) {
-                        job.source_text.clone()
-                    } else {
-                        String::new()
-                    };
-                    trans_sink.on_subtitle(SubtitleLine {
-                        segment_id: job.line_id,
-                        source_text: job.source_text,
-                        translated_text: draft_zh,
-                        is_translating: true,
-                        timestamp_ms: Utc::now().timestamp_millis(),
-                        latency_ms: job.started_at.elapsed().as_millis() as u64,
-                    });
-                }
-                TransWork::Final(job) => {
-                    let line_id = job.line_id;
-                    let src_text = job.source_text;
-                    let captured_at = job.captured_at;
-                    let ts = Utc::now().timestamp_millis();
-
-                    committed_max_id = committed_max_id.max(line_id);
-
-                    if is_primarily_chinese(&src_text) {
-                        let final_line = SubtitleLine {
-                            segment_id: line_id,
-                            source_text: src_text.clone(),
-                            translated_text: src_text,
-                            is_translating: false,
-                            timestamp_ms: ts,
-                            latency_ms: captured_at.elapsed().as_millis() as u64,
-                        };
-                        trans_sink.on_subtitle(final_line.clone());
-                        let mut hist = trans_history.lock().await;
-                        if hist.len() >= 200 {
-                            hist.remove(0);
-                        }
-                        hist.push(final_line);
-                        continue;
-                    }
-
-                    // 第一步：双语模式下定稿原文 0ms 立即上屏，无需等待网络往返
-                    trans_sink.on_subtitle(SubtitleLine {
-                        segment_id: line_id,
-                        source_text: src_text.clone(),
-                        translated_text: String::new(),
-                        is_translating: true,
-                        timestamp_ms: ts,
-                        latency_ms: captured_at.elapsed().as_millis() as u64,
-                    });
-
-                    // 第二步：调用极速翻译引擎（LRU 命中 0ms / 在线复用连接 ~90-160ms）异步补齐中文
-                    match trans_engine.translate(&src_text).await {
-                        Ok(mut translated_text) => {
-                            if translated_text.is_empty()
-                                || is_untranslated_foreign_text(&translated_text)
-                            {
-                                translated_text.clear();
-                            }
-
-                            let final_line = SubtitleLine {
-                                segment_id: line_id,
-                                source_text: src_text,
-                                translated_text: translated_text.clone(),
-                                is_translating: false,
-                                timestamp_ms: Utc::now().timestamp_millis(),
-                                latency_ms: captured_at.elapsed().as_millis() as u64,
-                            };
-                            trans_sink.on_subtitle(final_line.clone());
-
-                            if !translated_text.is_empty() && contains_cjk(&translated_text) {
-                                let mut hist = trans_history.lock().await;
-                                if hist.len() >= 200 {
-                                    hist.remove(0);
-                                }
-                                hist.push(final_line);
-                            }
-                        }
-                        Err(err_msg) => {
-                            error!("字幕翻译失败: {err_msg}");
-                            trans_sink.on_error(err_msg);
-                        }
-                    }
-                }
-            }
-        }
-    });
+    tokio::spawn(run_subtitle_output(
+        cancel.clone(),
+        final_text_rx,
+        preview_text_slot,
+        preview_text_notify,
+        history,
+        sink,
+        move |text| {
+            let engine = trans_engine.clone();
+            async move { engine.translate(&text).await }
+        },
+    ));
 
     info!("低延迟实时字幕流水线已启动");
     Ok(SubtitlePipelineHandle {
@@ -911,6 +792,151 @@ pub async fn start_local_pipeline(
         asr,
         translator,
     })
+}
+
+async fn run_subtitle_output<F, Fut>(
+    cancel: CancellationToken,
+    mut final_text_rx: mpsc::Receiver<FinalTextJob>,
+    preview_slot: Arc<StdMutex<Option<PreviewTextJob>>>,
+    preview_notify: Arc<Notify>,
+    history: Arc<Mutex<Vec<SubtitleLine>>>,
+    sink: Arc<dyn SubtitleEventSink>,
+    translate: F,
+) where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
+    enum Work {
+        Final(FinalTextJob),
+        Preview(PreviewTextJob),
+        Translated(SubtitleLine, Result<String, String>),
+    }
+
+    let mut committed_max_id = 0;
+    let mut last_preview_id = 0;
+    let mut last_preview_norm = String::new();
+    let mut pending_translations: VecDeque<(SubtitleLine, Instant)> = VecDeque::new();
+    let mut translations = FuturesUnordered::new();
+
+    loop {
+        let input_closed = final_text_rx.is_closed() && final_text_rx.is_empty();
+        if translations.is_empty() {
+            if let Some((mut line, captured_at)) = pending_translations.pop_front() {
+                let request = translate(line.source_text.clone());
+                translations.push(async move {
+                    let result = request.await;
+                    line.is_translating = false;
+                    line.latency_ms = captured_at.elapsed().as_millis() as u64;
+                    (line, result)
+                });
+            } else if input_closed {
+                break;
+            }
+        }
+
+        // 每次只运行一条翻译请求，但与新原文一起轮询，避免译文阻塞上屏。
+        let work = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            Some((line, result)) = translations.next(), if !translations.is_empty() => {
+                Work::Translated(line, result)
+            }
+            job = final_text_rx.recv(), if !input_closed => match job {
+                Some(job) => Work::Final(job),
+                None => continue,
+            },
+            _ = preview_notify.notified(), if !input_closed => {
+                let Some(job) = preview_slot.lock().ok().and_then(|mut slot| slot.take()) else {
+                    continue;
+                };
+                Work::Preview(job)
+            }
+        };
+
+        match work {
+            Work::Preview(job) => {
+                if job.line_id <= committed_max_id || !final_text_rx.is_empty() {
+                    continue;
+                }
+                let norm = normalize_for_reuse(&job.source_text);
+                if norm.is_empty() || (job.line_id == last_preview_id && norm == last_preview_norm)
+                {
+                    continue;
+                }
+                last_preview_id = job.line_id;
+                last_preview_norm = norm;
+                let translated_text = if is_primarily_chinese(&job.source_text) {
+                    job.source_text.clone()
+                } else {
+                    String::new()
+                };
+                sink.on_subtitle(SubtitleLine {
+                    segment_id: job.line_id,
+                    source_text: job.source_text,
+                    translated_text,
+                    is_translating: true,
+                    timestamp_ms: Utc::now().timestamp_millis(),
+                    latency_ms: job.started_at.elapsed().as_millis() as u64,
+                });
+            }
+            Work::Final(job) => {
+                committed_max_id = committed_max_id.max(job.line_id);
+                let needs_translation = !is_primarily_chinese(&job.source_text);
+                let line = SubtitleLine {
+                    segment_id: job.line_id,
+                    translated_text: if needs_translation {
+                        String::new()
+                    } else {
+                        job.source_text.clone()
+                    },
+                    source_text: job.source_text,
+                    is_translating: needs_translation,
+                    timestamp_ms: Utc::now().timestamp_millis(),
+                    latency_ms: job.captured_at.elapsed().as_millis() as u64,
+                };
+                sink.on_subtitle(line.clone());
+
+                if needs_translation {
+                    // 积压时优先翻译近期字幕。被移除的条目已发布原文。
+                    if pending_translations.len() == MAX_PENDING_SUBTITLE_TRANSLATIONS {
+                        pending_translations.pop_front();
+                    }
+                    pending_translations.push_back((line, job.captured_at));
+                } else {
+                    record_subtitle_history(&history, line).await;
+                }
+            }
+            Work::Translated(mut line, result) => match result {
+                Ok(text) => {
+                    if !is_untranslated_foreign_text(&text) {
+                        line.translated_text = text;
+                    }
+                    sink.on_subtitle(line.clone());
+                    if contains_cjk(&line.translated_text) {
+                        record_subtitle_history(&history, line).await;
+                    }
+                }
+                Err(message) => {
+                    error!("字幕翻译失败: {message}");
+                    if line.segment_id >= committed_max_id.max(last_preview_id) {
+                        sink.on_subtitle(line);
+                        sink.on_error(message);
+                    }
+                }
+            },
+        }
+    }
+}
+
+async fn record_subtitle_history(history: &Mutex<Vec<SubtitleLine>>, line: SubtitleLine) {
+    let mut history = history.lock().await;
+    // 直出的中文可能先于上一句的译文完成，历史仍按原文上屏顺序排列。
+    let index = history.partition_point(|item| {
+        (item.timestamp_ms, item.segment_id) <= (line.timestamp_ms, line.segment_id)
+    });
+    history.insert(index, line);
+    let excess = history.len().saturating_sub(200);
+    history.drain(..excess);
 }
 
 /// 说话人实时语速与句长追踪器（EMA 平滑）：
@@ -1454,6 +1480,112 @@ impl AdaptiveSpeechAgc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestSubtitleSink(mpsc::UnboundedSender<SubtitleLine>);
+
+    impl SubtitleEventSink for TestSubtitleSink {
+        fn on_subtitle(&self, line: SubtitleLine) {
+            self.0.send(line).unwrap();
+        }
+
+        fn on_audio_level(&self, _: f32) {}
+
+        fn on_error(&self, message: String) {
+            panic!("字幕翻译不应失败：{message}");
+        }
+    }
+
+    async fn receive_subtitle(events: &mut mpsc::UnboundedReceiver<SubtitleLine>) -> SubtitleLine {
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .expect("等待字幕事件超时")
+            .expect("字幕任务提前结束")
+    }
+
+    #[tokio::test]
+    async fn slow_translation_does_not_block_previews_or_final_source_lines() {
+        let cancel = CancellationToken::new();
+        let (final_tx, final_rx) = mpsc::channel(24);
+        let preview_slot = Arc::new(StdMutex::new(None));
+        let preview_notify = Arc::new(Notify::new());
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let (event_tx, mut events) = mpsc::unbounded_channel();
+        let release_translation = Arc::new(Notify::new());
+        let output = tokio::spawn(run_subtitle_output(
+            cancel.clone(),
+            final_rx,
+            preview_slot.clone(),
+            preview_notify.clone(),
+            history.clone(),
+            Arc::new(TestSubtitleSink(event_tx)),
+            {
+                let release_translation = release_translation.clone();
+                move |_| {
+                    let release = release_translation.clone();
+                    async move {
+                        release.notified().await;
+                        Ok("译文已经返回。".to_owned())
+                    }
+                }
+            },
+        ));
+
+        let send_final = |line_id| {
+            final_tx
+                .try_send(FinalTextJob {
+                    line_id,
+                    source_text: format!("This is sentence {line_id}."),
+                    captured_at: Instant::now(),
+                })
+                .unwrap();
+        };
+        send_final(1);
+        let first = receive_subtitle(&mut events).await;
+        assert_eq!(first.segment_id, 1);
+        assert!(first.is_translating);
+
+        *preview_slot.lock().unwrap() = Some(PreviewTextJob {
+            line_id: 2,
+            source_text: "This is the next".to_owned(),
+            started_at: Instant::now(),
+        });
+        preview_notify.notify_one();
+        let preview = receive_subtitle(&mut events).await;
+        assert_eq!(preview.segment_id, 2);
+        assert_eq!(preview.source_text, "This is the next");
+
+        let last_id = MAX_PENDING_SUBTITLE_TRANSLATIONS as u64 + 3;
+        for line_id in 2..=last_id {
+            send_final(line_id);
+            let original = receive_subtitle(&mut events).await;
+            assert_eq!(original.segment_id, line_id);
+            assert_eq!(original.source_text, format!("This is sentence {line_id}."));
+            assert!(original.translated_text.is_empty());
+        }
+
+        release_translation.notify_one();
+        let translated = receive_subtitle(&mut events).await;
+        assert_eq!(translated.segment_id, first.segment_id);
+        assert_eq!(translated.timestamp_ms, first.timestamp_ms);
+        assert!(!translated.is_translating);
+        assert_eq!(translated.translated_text, "译文已经返回。");
+
+        release_translation.notify_one();
+        let next_translation = receive_subtitle(&mut events).await;
+        // 两条最早的等待项已被淘汰，后续请求从第 4 句开始。
+        assert_eq!(next_translation.segment_id, 4);
+
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(2), output)
+            .await
+            .expect("取消后字幕任务应立即结束")
+            .unwrap();
+        assert!(events.recv().await.is_none());
+        let history = history.lock().await;
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].segment_id, 1);
+        assert_eq!(history[1].segment_id, 4);
+    }
 
     #[test]
     fn adaptive_agc_boosts_quiet_speech_without_amplifying_silence() {

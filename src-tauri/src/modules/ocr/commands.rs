@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use tauri::ipc::Request;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::core::capture::copy_text_to_clipboard;
@@ -14,6 +15,7 @@ use crate::core::window::{
     ensure_overlay_window, ensure_settings_window, open_ocr_result_window, show_toast_popup,
 };
 use crate::modules::ocr::tracker::{start_ocr_tracker, OcrTrackRegion};
+use crate::modules::screenshot::commands::{screenshot_png, screenshot_region};
 use crate::modules::subtitle::pipeline::{SubtitleEventSink, SubtitleLine, SubtitleStatusEvent};
 use crate::AppState;
 
@@ -70,12 +72,10 @@ async fn get_or_load_ocr(state: &AppState) -> Result<Arc<PpOcrV4Engine>, String>
 pub async fn ocr_recognize_region(
     app: AppHandle,
     state: State<'_, AppState>,
-    png_bytes: Vec<u8>,
-    phys_x: i32,
-    phys_y: i32,
-    phys_w: u32,
-    phys_h: u32,
+    request: Request<'_>,
 ) -> Result<(), String> {
+    let png_bytes = screenshot_png(request.body())?;
+    let region = screenshot_region(&request)?;
     {
         let mut guard = state.pending_captures.lock().await;
         guard.clear();
@@ -107,7 +107,7 @@ pub async fn ocr_recognize_region(
     let app_main = app.clone();
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
     app.run_on_main_thread(move || {
-        let r = open_ocr_result_window(&app_main, phys_x, phys_y, phys_w, phys_h);
+        let r = open_ocr_result_window(&app_main, region.x, region.y, region.w, region.h);
         let _ = tx.send(r);
     })
     .map_err(|e| format!("调度打开 OCR 浮窗失败: {e}"))?;
@@ -227,6 +227,20 @@ pub async fn copy_ocr_text(text: String) -> Result<(), String> {
 pub async fn close_ocr_result(app: AppHandle) -> Result<(), String> {
     close_ocr_result_window(&app);
     Ok(())
+}
+
+/// 关闭当前 OCR 结果浮窗并立即重新唤起截屏选区（修复“重选”按钮命令未注册与自毁竞态）。
+#[tauri::command]
+pub async fn start_ocr_selector(
+    app: AppHandle,
+    hide_settings: Option<bool>,
+) -> Result<(), String> {
+    close_ocr_result_window(&app);
+    crate::modules::screenshot::commands::start_screenshot_internal(
+        &app,
+        hide_settings.unwrap_or(false),
+    )
+    .await
 }
 
 /// 启动选区硬字幕实时追踪翻译：直接复用悬浮字幕窗口（平滑聊天滚动 + 点击穿透 + 历史记录）。

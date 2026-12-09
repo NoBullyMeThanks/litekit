@@ -65,6 +65,7 @@ export function OverlayApp() {
   const appliedHeightRef = useRef<number | null>(null);
   const idleTimerRef = useRef<number | null>(null);
   const clearTimerRef = useRef<number | null>(null);
+  const latestDisplayedLineRef = useRef<SubtitleLine | null>(null);
 
   const clearTimers = () => {
     if (idleTimerRef.current !== null) {
@@ -146,6 +147,17 @@ export function OverlayApp() {
         return;
       }
 
+      // 迟到的译文沿用原文时间，即使浮窗已经淡出，也不能让旧句重新上屏。
+      const latest = latestDisplayedLineRef.current;
+      if (
+        latest &&
+        (incoming.timestamp_ms < latest.timestamp_ms ||
+          (incoming.timestamp_ms === latest.timestamp_ms && incoming.segment_id < latest.segment_id))
+      ) {
+        return;
+      }
+      latestDisplayedLineRef.current = incoming;
+
       setErrorMsg(null);
       setInitialHint(false);
       setFadingOut(false);
@@ -166,10 +178,6 @@ export function OverlayApp() {
             return prev;
           }
           return merged;
-        }
-        // 只保留当前最新一句话（完整定稿后自然切到下一句，不再堆叠多行历史）
-        if (prev && incoming.segment_id < prev.segment_id) {
-          return prev;
         }
         return incoming;
       });
@@ -379,9 +387,10 @@ export function OverlayApp() {
                 className="font-semibold tracking-wide subtitle-shadow mt-0.5 text-white line-clamp-2"
                 style={{ fontSize: `${style.font_size}px` }}
               >
-                {validActiveLine.translated_text || (
-                  <span className="text-white/60 text-sm font-normal">…</span>
-                )}
+                {validActiveLine.translated_text ||
+                  (validActiveLine.is_translating && (
+                    <span className="text-white/60 text-sm font-normal">…</span>
+                  ))}
               </div>
             </div>
           ) : initialHint || showControls ? (

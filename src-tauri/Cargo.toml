@@ -1,6 +1,6 @@
 [package]
 name = "litekit"
-version = "1.0.0"
+version = "1.1.0"
 description = "Lightweight 100% local real-time video subtitle translator and modular desktop toolbox"
 authors = ["LiteKit"]
 edition = "2021"
@@ -51,7 +51,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.16"
-windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Shell", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange"] }
 windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Foundation", "Win32_UI_Shell"] }
 
 [profile.release]

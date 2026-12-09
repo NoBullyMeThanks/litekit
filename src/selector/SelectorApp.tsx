@@ -543,31 +543,54 @@ export function SelectorApp() {
     setTextInput(null);
   }, [buildPendingTextAnnotation]);
 
-  // 合成高分屏物理分辨率裁剪 PNG（自动包含尚未回车提交的当前文字）
-  const exportCroppedPng = useCallback(async (): Promise<number[] | null> => {
+  const getSelectedImage = useCallback(() => {
     const bitmap = bitmapRef.current;
     if (!bitmap || !selection || selection.w < 2 || selection.h < 2) return null;
 
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const scaleX = bitmap.width / vw;
-    const scaleY = bitmap.height / vh;
+    const scaleX = bitmap.width / window.innerWidth;
+    const scaleY = bitmap.height / window.innerHeight;
+    const crop = {
+      x: Math.round(selection.x * scaleX),
+      y: Math.round(selection.y * scaleY),
+      w: Math.max(1, Math.round(selection.w * scaleX)),
+      h: Math.max(1, Math.round(selection.h * scaleY)),
+    };
+    return { bitmap, scaleX, scaleY, crop };
+  }, [selection]);
 
-    const sx = Math.round(selection.x * scaleX);
-    const sy = Math.round(selection.y * scaleY);
-    const sw = Math.max(1, Math.round(selection.w * scaleX));
-    const sh = Math.max(1, Math.round(selection.h * scaleY));
+  const getRegionOptions = useCallback(() => {
+    const selected = getSelectedImage();
+    const meta = metaRef.current;
+    if (!selected || !meta) return null;
+    const { crop } = selected;
+    return {
+      headers: {
+        'x-litekit-screenshot-region': JSON.stringify({
+          x: meta.monitor_x + crop.x,
+          y: meta.monitor_y + crop.y,
+          w: crop.w,
+          h: crop.h,
+        }),
+      },
+    };
+  }, [getSelectedImage]);
+
+  // 合成物理分辨率裁剪 PNG，包含尚未回车提交的文字。二进制缓冲直接传给 Rust。
+  const exportCroppedPng = useCallback(async (): Promise<ArrayBuffer | null> => {
+    const selected = getSelectedImage();
+    if (!selected || !selection) return null;
+    const { bitmap, scaleX, scaleY, crop } = selected;
 
     const out = document.createElement('canvas');
-    out.width = sw;
-    out.height = sh;
+    out.width = crop.w;
+    out.height = crop.h;
     const ctx = out.getContext('2d');
     if (!ctx) return null;
 
     const pendingText = buildPendingTextAnnotation();
     const allAnnotations = pendingText ? [...annotations, pendingText] : annotations;
 
-    ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
+    ctx.drawImage(bitmap, crop.x, crop.y, crop.w, crop.h, 0, 0, crop.w, crop.h);
     ctx.save();
     ctx.scale(scaleX, scaleY);
     ctx.translate(-selection.x, -selection.y);
@@ -577,24 +600,35 @@ export function SelectorApp() {
     ctx.restore();
 
     const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, 'image/png'));
-    if (!blob) return null;
-    const buf = await blob.arrayBuffer();
-    return Array.from(new Uint8Array(buf));
-  }, [selection, annotations, buildPendingTextAnnotation]);
+    return blob?.arrayBuffer() ?? null;
+  }, [selection, annotations, buildPendingTextAnnotation, getSelectedImage]);
 
   const handleCopy = useCallback(async () => {
     if (busy || !selection) return;
     commitTextInput();
     setBusy(true);
     try {
-      const bytes = await exportCroppedPng();
-      if (bytes) {
-        await invoke('copy_screenshot', { pngBytes: bytes });
+      if (annotations.length === 0 && !buildPendingTextAnnotation()) {
+        const selected = getSelectedImage();
+        if (selected) await invoke('copy_screenshot_pixels', { crop: selected.crop });
+      } else {
+        const bytes = await exportCroppedPng();
+        if (bytes) await invoke('copy_screenshot', bytes);
       }
+    } catch (error) {
+      void invoke('show_toast', { kind: 'err', message: String(error) }).catch(() => {});
     } finally {
       setBusy(false);
     }
-  }, [busy, selection, commitTextInput, exportCroppedPng]);
+  }, [
+    busy,
+    selection,
+    annotations.length,
+    buildPendingTextAnnotation,
+    commitTextInput,
+    getSelectedImage,
+    exportCroppedPng,
+  ]);
 
   const handleSave = useCallback(async () => {
     if (busy || !selection) return;
@@ -603,58 +637,48 @@ export function SelectorApp() {
     try {
       const bytes = await exportCroppedPng();
       if (bytes) {
-        await invoke('save_screenshot', { pngBytes: bytes });
+        await invoke('save_screenshot', bytes);
       }
+    } catch (error) {
+      void invoke('show_toast', { kind: 'err', message: String(error) }).catch(() => {});
     } finally {
       setBusy(false);
     }
   }, [busy, selection, commitTextInput, exportCroppedPng]);
 
   const handlePin = useCallback(async () => {
-    if (busy || !selection || !metaRef.current || !bitmapRef.current) return;
+    if (busy) return;
+    const region = getRegionOptions();
+    if (!region) return;
     commitTextInput();
     setBusy(true);
     try {
       const bytes = await exportCroppedPng();
       if (bytes) {
-        const scaleX = bitmapRef.current.width / window.innerWidth;
-        const scaleY = bitmapRef.current.height / window.innerHeight;
-        await invoke('pin_screenshot', {
-          pngBytes: bytes,
-          physX: metaRef.current.monitor_x + Math.round(selection.x * scaleX),
-          physY: metaRef.current.monitor_y + Math.round(selection.y * scaleY),
-          physW: Math.max(1, Math.round(selection.w * scaleX)),
-          physH: Math.max(1, Math.round(selection.h * scaleY)),
-        });
+        await invoke('pin_screenshot', bytes, region);
       }
     } finally {
       setBusy(false);
     }
-  }, [busy, selection, commitTextInput, exportCroppedPng]);
+  }, [busy, getRegionOptions, commitTextInput, exportCroppedPng]);
 
   const handleOcrRecognize = useCallback(async () => {
-    if (busy || !selection || !metaRef.current || !bitmapRef.current) return;
+    if (busy) return;
+    const region = getRegionOptions();
+    if (!region) return;
     commitTextInput();
     setBusy(true);
     try {
       const bytes = await exportCroppedPng();
       if (bytes) {
-        const scaleX = bitmapRef.current.width / window.innerWidth;
-        const scaleY = bitmapRef.current.height / window.innerHeight;
-        await invoke('ocr_recognize_region', {
-          pngBytes: bytes,
-          physX: metaRef.current.monitor_x + Math.round(selection.x * scaleX),
-          physY: metaRef.current.monitor_y + Math.round(selection.y * scaleY),
-          physW: Math.max(1, Math.round(selection.w * scaleX)),
-          physH: Math.max(1, Math.round(selection.h * scaleY)),
-        });
+        await invoke('ocr_recognize_region', bytes, region);
       }
     } catch {
       // 后端已弹窗提示缺失模型或异常
     } finally {
       setBusy(false);
     }
-  }, [busy, selection, commitTextInput, exportCroppedPng]);
+  }, [busy, getRegionOptions, commitTextInput, exportCroppedPng]);
 
   const handleOcrTrack = useCallback(async () => {
     if (busy || !selection || !metaRef.current || !bitmapRef.current) return;

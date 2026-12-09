@@ -14,6 +14,7 @@ use crate::core::dock::{
     is_dock_hidden, request_dock_expand, start_dock_controller, stop_dock_controller,
     DOCK_H_HEIGHT, DOCK_H_WIDTH,
 };
+use crate::core::settings::{save_window_state_to_disk, OverlayPos, WindowBounds};
 
 pub const OVERLAY_LABEL: &str = "overlay";
 pub const SETTINGS_LABEL: &str = "settings";
@@ -196,7 +197,7 @@ pub fn cancel_active_menu_mode(_app: &AppHandle) {}
 
 /// 以不抢焦点方式置顶显示副屏选区窗口（避免 `tao` 的 `win.show()` 误把焦点抢到非光标屏）。
 #[cfg(windows)]
-fn show_window_no_activate(win: &WebviewWindow) {
+pub(crate) fn show_window_no_activate(win: &WebviewWindow) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
@@ -218,7 +219,7 @@ fn show_window_no_activate(win: &WebviewWindow) {
 }
 
 #[cfg(not(windows))]
-fn show_window_no_activate(win: &WebviewWindow) {
+pub(crate) fn show_window_no_activate(win: &WebviewWindow) {
     let _ = win.show();
 }
 
@@ -271,6 +272,117 @@ pub fn focus_window_safely(win: &WebviewWindow) {
 pub fn focus_window_safely(win: &WebviewWindow) {
     let _ = win.show();
     let _ = win.set_focus();
+}
+
+/// 将普通非置顶主窗口（如 LiteKit 设置/工具箱主窗）可靠地还原并提到前台聚焦，
+/// 不设置永久 `HWND_TOPMOST`（确保其他软件仍可正常覆盖主窗口），
+/// 配合单实例的 `AllowSetForegroundWindow` 与 `AttachThreadInput` 彻底解决 Windows 后台唤起只闪任务栏的问题。
+#[cfg(windows)]
+pub fn bring_normal_window_to_front(win: &WebviewWindow) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+        SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            if IsIconic(hwnd.0) != 0 {
+                let _ = ShowWindow(hwnd.0, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd.0, SW_SHOW);
+            }
+            let fg = GetForegroundWindow();
+            if fg != hwnd.0 {
+                let cur_tid = GetCurrentThreadId();
+                let fg_tid = if !fg.is_null() {
+                    GetWindowThreadProcessId(fg, std::ptr::null_mut())
+                } else {
+                    0
+                };
+                if fg_tid != 0 && fg_tid != cur_tid {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, 1);
+                    let _ = BringWindowToTop(hwnd.0);
+                    let _ = SetForegroundWindow(hwnd.0);
+                    let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+                } else {
+                    let _ = BringWindowToTop(hwnd.0);
+                    let _ = SetForegroundWindow(hwnd.0);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn bring_normal_window_to_front(win: &WebviewWindow) {
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+fn collect_monitor_bounds(app: &AppHandle) -> Vec<MonitorBounds> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let p = m.position();
+            let s = m.size();
+            MonitorBounds {
+                x: p.x,
+                y: p.y,
+                width: s.width as i32,
+                height: s.height as i32,
+            }
+        })
+        .collect()
+}
+
+/// 校验一个物理窗口矩形的顶部标题栏区域是否仍有足够面积落在当前任意已连接显示器内，
+/// 防止外接显示器拔掉或分辨率变化后窗口恢复到屏幕外看不见。
+pub fn is_rect_visible_on_monitors(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    monitors: &[MonitorBounds],
+) -> bool {
+    if width < 100 || height < 60 || monitors.is_empty() {
+        return false;
+    }
+    let min_visible_w = width.min(120);
+    let titlebar_h = height.min(48);
+    let r_right = x + width;
+    let r_title_bottom = y + titlebar_h;
+
+    monitors.iter().any(|m| {
+        let m_right = m.x + m.width;
+        let m_bottom = m.y + m.height;
+        let overlap_w = (r_right.min(m_right) - x.max(m.x)).max(0);
+        let overlap_h = (r_title_bottom.min(m_bottom) - y.max(m.y)).max(0);
+        overlap_w >= min_visible_w && overlap_h >= 24
+    })
+}
+
+/// 将记忆的窗口状态立即安全落盘到 `window_state.json`。
+pub fn flush_window_state(app: &AppHandle) {
+    let state = app.state::<crate::AppState>();
+    let snap = state
+        .window_state
+        .lock()
+        .ok()
+        .map(|g| g.clone());
+    if let Some(ws) = snap {
+        let _ = save_window_state_to_disk(app, &ws);
+    }
 }
 
 /// 为无边框主窗口开启 Windows 11 原生圆角（与柔和阴影配合，顶栏与正文融为一体）。
@@ -326,24 +438,44 @@ pub fn theme_background_color(is_light: bool) -> Color {
 /// 在前端首帧渲染完成后再显示主窗口并关闭迷你栏，彻底消除「由迷你栏切换主界面时闪烁白屏」现象。
 pub fn reveal_settings_window(app: &AppHandle) {
     let state = app.state::<crate::AppState>();
-    state.settings_ready.store(true, Ordering::SeqCst);
+    let should_maximize = state
+        .window_state
+        .lock()
+        .ok()
+        .and_then(|g| g.settings.map(|b| b.maximized))
+        .unwrap_or(false);
 
     if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
+        if should_maximize {
+            let _ = win.maximize();
+        }
+        bring_normal_window_to_front(&win);
     }
+    state.settings_ready.store(true, Ordering::SeqCst);
     close_dock_window(app);
+
+    // 若启动时存在全局快捷键冲突，在主界面就绪后弹出可见提示，避免用户无感知
+    let pending_warn = state
+        .startup_hotkey_warning
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    if let Some(msg) = pending_warn {
+        let app_toast = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(320)).await;
+            show_toast_popup(&app_toast, "err", msg, 4500);
+        });
+    }
 }
 
-/// 按需打开主窗口（无边框一体化顶栏 + 原生阴影圆角）；关闭时自动销毁释放 WebView2 内存。
+/// 按需打开主窗口（无边框一体化顶栏 + 原生阴影圆角）；关闭时自动销毁释放 WebView2 内存，
+/// 同时记忆位置/尺寸/最大化状态并在多屏环境下做可见性校验。
 pub fn ensure_settings_window(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<crate::AppState>();
     if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
         if state.settings_ready.load(Ordering::SeqCst) {
-            let _ = win.unminimize();
-            let _ = win.show();
-            let _ = win.set_focus();
+            bring_normal_window_to_front(&win);
             close_dock_window(app);
         }
         return Ok(());
@@ -353,11 +485,18 @@ pub fn ensure_settings_window(app: &AppHandle) -> Result<(), String> {
     let theme_str = if is_light { "light" } else { "dark" };
     let url = format!("settings.html?theme={theme_str}");
 
+    let saved_bounds = state.window_state.lock().ok().and_then(|g| g.settings);
+    let monitors = collect_monitor_bounds(app);
+    let valid_saved = saved_bounds.filter(|b| {
+        b.width >= 760
+            && b.height >= 480
+            && is_rect_visible_on_monitors(b.x, b.y, b.width as i32, b.height as i32, &monitors)
+    });
+
     state.settings_ready.store(false, Ordering::SeqCst);
     let epoch = state.settings_show_epoch.fetch_add(1, Ordering::SeqCst) + 1;
 
-    let _kicker = MainThreadPumpKicker::start();
-    let win = WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App(url.into()))
+    let mut builder = WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App(url.into()))
         .title("LiteKit")
         .visible(false)
         .background_color(theme_background_color(is_light))
@@ -365,29 +504,98 @@ pub fn ensure_settings_window(app: &AppHandle) -> Result<(), String> {
         .min_inner_size(760.0, 480.0)
         .decorations(false)
         .shadow(true)
-        .center()
-        .resizable(true)
+        .resizable(true);
+
+    if valid_saved.is_none() {
+        builder = builder.center();
+    }
+
+    let _kicker = MainThreadPumpKicker::start();
+    let win = builder
         .build()
         .map_err(|e| format!("创建主窗口失败: {e}"))?;
     drop(_kicker);
+
+    if let Some(b) = valid_saved {
+        let pos = Position::Physical(PhysicalPosition::new(b.x, b.y));
+        let size = Size::Physical(PhysicalSize::new(b.width, b.height));
+        let _ = win.set_position(pos);
+        let _ = win.set_size(size);
+        let _ = win.set_position(pos);
+        let _ = win.set_size(size);
+    }
 
     enable_win11_round_corners(&win);
     apply_dwm_theme(&win, is_light);
     disable_alt_menu_loop(app, &win);
 
-    // 监听用户点击关闭按钮 / Alt+F4：按配置决定最小化至托盘或直接退出程序
-    let app_on_close = app.clone();
+    // 监听窗口移动/缩放/关闭：
+    // 1) 实时记录正常态位置、尺寸与最大化状态；
+    // 2) 关闭按钮 / Alt+F4 按配置决定最小化至托盘或直接退出程序；
+    // 3) 窗口销毁时确保落盘窗口状态，并恢复可能处于挂起状态的全局热键（防热键录入中途关窗导致热键永久失效）。
+    let app_on_event = app.clone();
+    let win_on_event = win.clone();
     win.on_window_event(move |event| match event {
+        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+            let state = app_on_event.state::<crate::AppState>();
+            if !state.settings_ready.load(Ordering::SeqCst) {
+                return;
+            }
+            if win_on_event.is_minimized().unwrap_or(false) {
+                return;
+            }
+            let is_max = win_on_event.is_maximized().unwrap_or(false);
+            if let Ok(mut ws) = state.window_state.lock() {
+                if is_max {
+                    if let Some(ref mut b) = ws.settings {
+                        b.maximized = true;
+                    } else if let (Ok(pos), Ok(size)) =
+                        (win_on_event.outer_position(), win_on_event.inner_size())
+                    {
+                        ws.settings = Some(WindowBounds {
+                            x: pos.x,
+                            y: pos.y,
+                            width: size.width.max(760),
+                            height: size.height.max(480),
+                            maximized: true,
+                        });
+                    }
+                } else if let (Ok(pos), Ok(size)) =
+                    (win_on_event.outer_position(), win_on_event.inner_size())
+                {
+                    if size.width >= 760 && size.height >= 480 {
+                        ws.settings = Some(WindowBounds {
+                            x: pos.x,
+                            y: pos.y,
+                            width: size.width,
+                            height: size.height,
+                            maximized: false,
+                        });
+                    }
+                }
+            };
+        }
         tauri::WindowEvent::CloseRequested { .. } => {
-            let state = app_on_close.state::<crate::AppState>();
+            flush_window_state(&app_on_event);
+            let state = app_on_event.state::<crate::AppState>();
             if state.close_action_exit.load(Ordering::SeqCst) {
                 state.quitting.store(true, Ordering::SeqCst);
-                app_on_close.exit(0);
+                app_on_event.exit(0);
             }
         }
         tauri::WindowEvent::Destroyed => {
-            let state = app_on_close.state::<crate::AppState>();
+            let state = app_on_event.state::<crate::AppState>();
             state.settings_ready.store(false, Ordering::SeqCst);
+            flush_window_state(&app_on_event);
+
+            if state.hotkeys_suspended.swap(false, Ordering::SeqCst) {
+                let app_restore = app_on_event.clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = app_restore.state::<crate::AppState>();
+                    let hotkeys = st.settings.lock().await.hotkeys.clone();
+                    let _ = crate::reload_global_hotkeys(&app_restore, &hotkeys);
+                });
+            }
         }
         _ => {}
     });
@@ -512,13 +720,26 @@ pub fn ensure_overlay_window(
     .resizable(false)
     .focused(false);
 
-    if let Ok(Some(monitor)) = app.primary_monitor() {
-        let scale = monitor.scale_factor();
-        let screen_w = monitor.size().width as f64 / scale;
-        let screen_h = monitor.size().height as f64 / scale;
-        let x = ((screen_w - overlay_w) / 2.0).max(20.0);
-        let y = (screen_h - overlay_h - 68.0).max(40.0);
-        builder = builder.position(x, y);
+    let saved_overlay_pos = app
+        .state::<crate::AppState>()
+        .window_state
+        .lock()
+        .ok()
+        .and_then(|g| g.overlay);
+    let monitors = collect_monitor_bounds(app);
+    let valid_overlay_pos = saved_overlay_pos.filter(|p| {
+        is_rect_visible_on_monitors(p.x, p.y, overlay_w as i32, overlay_h as i32, &monitors)
+    });
+
+    if valid_overlay_pos.is_none() {
+        if let Ok(Some(monitor)) = app.primary_monitor() {
+            let scale = monitor.scale_factor();
+            let screen_w = monitor.size().width as f64 / scale;
+            let screen_h = monitor.size().height as f64 / scale;
+            let x = ((screen_w - overlay_w) / 2.0).max(20.0);
+            let y = (screen_h - overlay_h - 68.0).max(40.0);
+            builder = builder.position(x, y);
+        }
     }
 
     let _kicker = MainThreadPumpKicker::start();
@@ -527,12 +748,30 @@ pub fn ensure_overlay_window(
         .map_err(|e| format!("创建悬浮字幕窗口失败: {e}"))?;
     drop(_kicker);
 
+    if let Some(pos) = valid_overlay_pos {
+        let _ = win.set_position(Position::Physical(PhysicalPosition::new(pos.x, pos.y)));
+    }
+
     disable_dwm_transitions(&win);
     disable_alt_menu_loop(app, &win);
 
     if overlay.click_through {
         let _ = win.set_ignore_cursor_events(true);
     }
+
+    let app_overlay = app.clone();
+    win.on_window_event(move |event| match event {
+        tauri::WindowEvent::Moved(pos) => {
+            let state = app_overlay.state::<crate::AppState>();
+            if let Ok(mut ws) = state.window_state.lock() {
+                ws.overlay = Some(OverlayPos { x: pos.x, y: pos.y });
+            };
+        }
+        tauri::WindowEvent::Destroyed => {
+            flush_window_state(&app_overlay);
+        }
+        _ => {}
+    });
 
     Ok(())
 }
@@ -647,7 +886,7 @@ pub fn open_pin_window_physical(
         .visible(false)
         .min_inner_size(64.0, 48.0)
         .decorations(false)
-        .shadow(true)
+        .shadow(false)
         .transparent(true)
         .always_on_top(true)
         .skip_taskbar(true)
@@ -1129,4 +1368,41 @@ pub fn show_toast_popup(
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_window_visibility_across_monitors_and_disconnected_displays() {
+        let single = vec![MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        // 正常落在主屏内
+        assert!(is_rect_visible_on_monitors(200, 150, 840, 540, &single));
+        // 之前在右侧外接屏（拔掉后应判定不可见）
+        assert!(!is_rect_visible_on_monitors(2100, 150, 840, 540, &single));
+        // 之前在上方/左侧负坐标副屏（拔掉后应判定不可见）
+        assert!(!is_rect_visible_on_monitors(-1200, 100, 840, 540, &single));
+        // 仍连接负坐标左侧副屏时应判定可见
+        let dual = vec![
+            MonitorBounds {
+                x: -1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            MonitorBounds {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        ];
+        assert!(is_rect_visible_on_monitors(-1200, 100, 840, 540, &dual));
+    }
 }

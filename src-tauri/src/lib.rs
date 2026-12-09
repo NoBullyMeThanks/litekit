@@ -12,15 +12,22 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use crate::core::capture::CapturedScreen;
+use crate::core::dock::stop_dock_controller;
 use crate::core::local::manager::{init_app_model_dirs, set_custom_models_root};
 use crate::core::local::ocr::PpOcrV4Engine;
+use crate::core::logging::init_logging_and_panic_hook;
 use crate::core::settings::{
-    apply_windows_autostart, load_settings_from_disk, AppSettings, CloseAction, HotkeyConfig,
-    ThemeMode,
+    apply_windows_autostart, load_settings_from_disk, load_window_state_from_disk, AppSettings,
+    CloseAction, HotkeyConfig, ThemeMode, WindowStateStore,
+};
+use crate::core::single_instance::{
+    acquire_single_instance, start_activation_listener, stop_activation_listener,
+    SingleInstanceOutcome,
 };
 use crate::core::tray::setup_tray;
 use crate::core::window::{
-    cancel_active_menu_mode, ensure_settings_window, record_main_thread_id, ToastPayload,
+    cancel_active_menu_mode, ensure_settings_window, flush_window_state, record_main_thread_id,
+    show_toast_popup, ToastPayload,
 };
 use crate::modules::dict::commands::{
     close_dict_window_cmd, dict_ai_explain, dict_lookup, dict_suggest, get_dict_history,
@@ -31,8 +38,8 @@ use crate::modules::dict::ecdict::EcdictEngine;
 use crate::modules::dict::online_dict::OnlineDictClient;
 use crate::modules::dict::types::DictLookupResult;
 use crate::modules::ocr::commands::{
-    close_ocr_result, copy_ocr_text, get_ocr_result, ocr_recognize_region, start_ocr_tracking,
-    OcrResultPayload,
+    close_ocr_result, copy_ocr_text, get_ocr_result, ocr_recognize_region, start_ocr_selector,
+    start_ocr_tracking, OcrResultPayload,
 };
 use crate::modules::ocr::tracker::OcrTrackerHandle;
 use crate::modules::recorder::commands::{
@@ -44,9 +51,9 @@ use crate::modules::recorder::commands::{
 };
 use crate::modules::recorder::pipeline::{RecorderHandle, RecorderStatusEvent, RecordingFormat};
 use crate::modules::screenshot::commands::{
-    cancel_screenshot, close_pin, copy_pin_image, copy_screenshot, focus_selector_window,
-    get_capture_image, get_capture_meta, get_pin_image, pin_screenshot, save_pin_image,
-    save_screenshot, start_screenshot, start_screenshot_internal,
+    cancel_screenshot, close_pin, copy_pin_image, copy_screenshot, copy_screenshot_pixels,
+    focus_selector_window, get_capture_image, get_capture_meta, get_pin_image, pin_screenshot,
+    save_pin_image, save_screenshot, start_screenshot, start_screenshot_internal,
 };
 use crate::modules::subtitle::commands::{
     clear_subtitle_history, delete_model_package, get_latest_toast, get_model_packages,
@@ -62,7 +69,7 @@ pub struct AppState {
     pub settings: Mutex<AppSettings>,
     pub pipeline: Mutex<Option<SubtitlePipelineHandle>>,
     pub history: Arc<Mutex<Vec<SubtitleLine>>>,
-    pub pending_captures: Mutex<HashMap<usize, CapturedScreen>>,
+    pub pending_captures: Mutex<HashMap<usize, Arc<CapturedScreen>>>,
     pub capture_session: AtomicU64,
     pub capture_busy: AtomicBool,
     pub pins: Mutex<HashMap<String, Vec<u8>>>,
@@ -87,7 +94,10 @@ pub struct AppState {
     pub settings_show_epoch: AtomicU64,
     pub toast_epoch: AtomicU64,
     pub latest_toast: std::sync::Mutex<Option<ToastPayload>>,
+    pub window_state: std::sync::Mutex<WindowStateStore>,
+    pub startup_hotkey_warning: std::sync::Mutex<Option<String>>,
     pub quitting: AtomicBool,
+    pub shutdown_done: AtomicBool,
 }
 
 /// 重新注册全部全局快捷键（先校验语法与冲突，再原子重载）。
@@ -208,24 +218,59 @@ pub fn reload_global_hotkeys(app: &tauri::AppHandle, hotkeys: &HotkeyConfig) -> 
     Ok(())
 }
 
+/// 统一、幂等的优雅退出清理：注销全局热键、移除托盘图标、停止单实例/迷你栏监听，
+/// 并可靠停止字幕/OCR 与完整封装保存正在进行的录屏文件。
+fn graceful_shutdown(app_handle: &tauri::AppHandle) {
+    let state = app_handle.state::<AppState>();
+    if state.shutdown_done.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    let _ = app_handle.global_shortcut().unregister_all();
+    let _ = app_handle.remove_tray_by_id("litekit-tray");
+    stop_activation_listener();
+    stop_dock_controller();
+    flush_window_state(app_handle);
+
+    let pipeline = tauri::async_runtime::block_on(async { state.pipeline.lock().await.take() });
+    if let Some(handle) = pipeline {
+        handle.stop();
+    }
+
+    let tracker = tauri::async_runtime::block_on(async { state.ocr_tracker.lock().await.take() });
+    if let Some(handle) = tracker {
+        handle.stop();
+    }
+
+    let recorder = tauri::async_runtime::block_on(async { state.recorder.lock().await.take() });
+    if let Some(handle) = recorder {
+        let _ = handle.stop_and_finalize();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "litekit_lib=info,warn".into()),
-        )
-        .try_init();
+    let silent_autostart = std::env::args().any(|arg| arg == "--autostart");
+
+    // 必须在 Tauri / WebView2 初始化之前抢占单实例锁：
+    // 若已有实例在运行，新进程立即授权前景唤起并退出（< 5ms），绝不多开托盘与进程。
+    let _single_instance_guard = match acquire_single_instance(silent_autostart) {
+        SingleInstanceOutcome::Primary(guard) => guard,
+        SingleInstanceOutcome::AlreadyRunning => return,
+    };
+
+    init_logging_and_panic_hook();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             let bundled_models = app.path().resource_dir().ok().map(|d| d.join("models"));
             let fallback_writable = app.path().app_local_data_dir().ok().map(|d| d.join("models"));
             init_app_model_dirs(bundled_models, fallback_writable);
 
             let loaded_settings = load_settings_from_disk(app.handle());
+            let loaded_window_state = load_window_state_from_disk(app.handle());
             set_custom_models_root(loaded_settings.models_dir.as_deref());
             let initial_settings = loaded_settings.clone();
 
@@ -267,20 +312,29 @@ pub fn run() {
                 settings_show_epoch: AtomicU64::new(0),
                 toast_epoch: AtomicU64::new(0),
                 latest_toast: std::sync::Mutex::new(None),
+                window_state: std::sync::Mutex::new(loaded_window_state),
+                startup_hotkey_warning: std::sync::Mutex::new(None),
                 quitting: AtomicBool::new(false),
+                shutdown_done: AtomicBool::new(false),
             });
 
             record_main_thread_id();
+            start_activation_listener(app.handle().clone());
             setup_tray(app.handle())?;
             if let Err(e) = reload_global_hotkeys(app.handle(), &initial_settings.hotkeys) {
                 warn!("初始化全局快捷键警告: {e}");
+                if silent_autostart {
+                    show_toast_popup(app.handle(), "err", &e, 4500);
+                } else if let Ok(mut guard) = app.state::<AppState>().startup_hotkey_warning.lock()
+                {
+                    *guard = Some(e);
+                }
             }
             if initial_settings.auto_start {
                 if let Err(e) = apply_windows_autostart(true) {
                     warn!("同步开机自启动注册表项失败: {e}");
                 }
             }
-            let silent_autostart = std::env::args().any(|arg| arg == "--autostart");
             if !silent_autostart {
                 ensure_settings_window(app.handle())?;
             }
@@ -310,6 +364,7 @@ pub fn run() {
             get_capture_image,
             cancel_screenshot,
             copy_screenshot,
+            copy_screenshot_pixels,
             save_screenshot,
             pin_screenshot,
             get_pin_image,
@@ -321,6 +376,7 @@ pub fn run() {
             get_ocr_result,
             copy_ocr_text,
             close_ocr_result,
+            start_ocr_selector,
             start_ocr_tracking,
             start_recorder_selector,
             start_screen_recording,
@@ -353,28 +409,20 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("构建 LiteKit Tauri 应用失败");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::ExitRequested { api, .. } = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, code, .. } => {
             let state = app_handle.state::<AppState>();
-            if !state.quitting.load(Ordering::SeqCst) {
+            // 仅当最后一个窗口关闭（code.is_none()）且用户未触发主动退出时阻止进程结束，保持托盘驻留；
+            // 系统关机/注销或显式调用 app.exit(...)（code.is_some()）必须放行并执行彻底清理。
+            if code.is_none() && !state.quitting.load(Ordering::SeqCst) {
                 api.prevent_exit();
             } else {
-                if let Ok(mut guard) = state.pipeline.try_lock() {
-                    if let Some(handle) = guard.take() {
-                        handle.stop();
-                    }
-                }
-                if let Ok(mut guard) = state.ocr_tracker.try_lock() {
-                    if let Some(handle) = guard.take() {
-                        handle.stop();
-                    }
-                }
-                if let Ok(mut guard) = state.recorder.try_lock() {
-                    if let Some(handle) = guard.take() {
-                        let _ = handle.stop_and_finalize();
-                    }
-                }
+                graceful_shutdown(app_handle);
             }
         }
+        RunEvent::Exit => {
+            graceful_shutdown(app_handle);
+        }
+        _ => {}
     });
 }
