@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LogicalPosition, LogicalSize, getCurrentWindow } from '@tauri-apps/api/window';
@@ -8,15 +9,23 @@ import {
   Lock,
   Minus,
   Plus,
-  Settings,
   Square,
   Unlock,
 } from 'lucide-react';
 import type { AppSettings, OverlayStyleConfig, SubtitleLine } from '../shared/types';
+import './overlay.css';
 
 const OVERLAY_WIDTH = 780;
 const IDLE_FADE_MS = 4000;
 const FADE_DURATION_MS = 350;
+
+/** 顶部悬停控制条(24) + 底部留白(8) + 窗口 1px 内边距×2 */
+const OVERLAY_CHROME_H = 36;
+const OVERLAY_MIN_H = 54;
+const OVERLAY_MAX_H = 240;
+
+/** 5 根电平条的点亮阈值，越低越先亮 */
+const METER_THRESHOLDS = [0.04, 0.09, 0.15, 0.24, 0.34];
 
 const DEFAULT_STYLE: OverlayStyleConfig = {
   bilingual: true,
@@ -27,12 +36,11 @@ const DEFAULT_STYLE: OverlayStyleConfig = {
   show_audio_meter: true,
 };
 
-function computeOverlayHeight(fontSize: number, bilingual: boolean): number {
+/** 未测量到实际文本高度前的估算值（按一行原文 + 一行译文计算），须与 Rust 侧保持一致 */
+function estimateOverlayHeight(fontSize: number, bilingual: boolean): number {
   const fs = Math.min(36, Math.max(14, fontSize));
-  if (bilingual) {
-    return Math.min(210, Math.max(118, Math.round(fs * 4.3 + 54)));
-  }
-  return Math.min(160, Math.max(88, Math.round(fs * 2.9 + 46)));
+  const content = bilingual ? fs * 0.72 * 1.35 + fs * 1.3 + 2 : fs * 1.3;
+  return Math.round(Math.max(26, content) + OVERLAY_CHROME_H);
 }
 
 function isUntranslatedForeign(text: string): boolean {
@@ -58,11 +66,13 @@ export function OverlayApp() {
   const [audioLevel, setAudioLevel] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [hovered, setHovered] = useState(false);
+  const [contentHeight, setContentHeight] = useState<number | null>(null);
 
   const settingsRef = useRef<AppSettings | null>(null);
   const styleRef = useRef<OverlayStyleConfig>(DEFAULT_STYLE);
   styleRef.current = style;
   const appliedHeightRef = useRef<number | null>(null);
+  const textRef = useRef<HTMLDivElement | null>(null);
   const idleTimerRef = useRef<number | null>(null);
   const clearTimerRef = useRef<number | null>(null);
   const latestDisplayedLineRef = useRef<SubtitleLine | null>(null);
@@ -95,10 +105,28 @@ export function OverlayApp() {
     return () => window.clearTimeout(t);
   }, []);
 
-  // 根据字号和双语/仅译文模式同步紧凑窗口高度（锚定底边不动，禁止用户自由拉大）
+  // 实时测量字幕实际占用高度：短句收紧、长句自动放宽，让浮窗始终贴合文字
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const next = entries[0]?.contentRect.height ?? 0;
+      if (next < 4) return; // 空闲清空时保持上一次高度，避免窗口抖动
+      setContentHeight((prev) => (prev !== null && Math.abs(prev - next) < 0.5 ? prev : next));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // 按实测内容高度同步窗口尺寸（锚定底边不动，禁止用户自由拉大）
   useEffect(() => {
     if (!settingsLoaded) return;
-    const targetH = computeOverlayHeight(style.font_size, style.bilingual);
+    const fallback = estimateOverlayHeight(style.font_size, style.bilingual) - OVERLAY_CHROME_H;
+    const contentH = contentHeight !== null && contentHeight >= 4 ? contentHeight : fallback;
+    const targetH = Math.min(
+      OVERLAY_MAX_H,
+      Math.max(OVERLAY_MIN_H, Math.round(contentH + OVERLAY_CHROME_H)),
+    );
     const prevH = appliedHeightRef.current;
     if (prevH === targetH) return;
     appliedHeightRef.current = targetH;
@@ -120,7 +148,7 @@ export function OverlayApp() {
         // 忽略窗口关闭瞬间的竞态异常
       }
     })();
-  }, [settingsLoaded, style.font_size, style.bilingual]);
+  }, [settingsLoaded, style.font_size, style.bilingual, contentHeight]);
 
   useEffect(() => {
     invoke<AppSettings>('get_settings')
@@ -259,13 +287,7 @@ export function OverlayApp() {
       {/* 紧凑单句影视字幕条：去除了高 GPU 开销的 60fps 背景模糊回读，超过 4 秒无语音柔和淡出清空 */}
       <div
         style={bgStyle}
-        className={`relative w-full h-full rounded-2xl overflow-hidden flex flex-col border transition-all duration-300 ${cardOpacityClass} ${
-          clickThrough
-            ? 'border-transparent'
-            : hovered
-              ? 'border-white/25'
-              : 'border-white/10'
-        }`}
+        className={`ov-card ${cardOpacityClass} ${clickThrough ? 'is-through' : 'is-interactive'}`}
       >
         {/* 悬停极简控制条（叠加在顶部不撑高窗口，离开立即收起） */}
         <div
@@ -280,20 +302,6 @@ export function OverlayApp() {
           >
             <GripHorizontal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             <span className="font-medium text-zinc-200 tracking-wide truncate">LiteKit</span>
-            {style.show_audio_meter && (
-              <div className="flex items-end gap-0.5 h-3 ml-0.5 shrink-0" title="系统音频捕获电平">
-                {[0.25, 0.55, 0.85].map((thresh, idx) => (
-                  <span
-                    key={idx}
-                    className="w-1 rounded-full transition-all duration-75"
-                    style={{
-                      height: `${Math.max(25, Math.min(100, audioLevel * 100 * (1 + idx * 0.2)))}%`,
-                      backgroundColor: audioLevel >= thresh * 0.2 ? '#22d3ee' : '#52525b',
-                    }}
-                  />
-                ))}
-              </div>
-            )}
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -334,16 +342,8 @@ export function OverlayApp() {
             </button>
 
             <button
-              onClick={() => invoke('open_settings_window')}
-              className="p-1 rounded-md hover:bg-white/10 text-zinc-300 cursor-pointer"
-              title="打开设置"
-            >
-              <Settings className="w-3 h-3" />
-            </button>
-
-            <button
               onClick={() => invoke('stop_subtitle')}
-              className="p-1 rounded-md hover:bg-red-500/30 text-red-300 cursor-pointer"
+              className="p-1 rounded-md hover:bg-red-500/20 text-red-500 cursor-pointer"
               title="停止实时字幕 (Alt+S)"
             >
               <Square className="w-3 h-3 fill-current" />
@@ -351,53 +351,75 @@ export function OverlayApp() {
           </div>
         </div>
 
-        {/* 单句居中字幕主区域 */}
+        {/* 主区域：左侧实时电平 + 居中两段字幕 + 右侧延迟读数 */}
         <div
           onMouseDown={handleStartDrag}
-          className={`flex-1 min-h-0 px-5 py-2 flex flex-col items-center justify-center text-center ${
-            clickThrough ? '' : 'cursor-move'
-          }`}
+          className={`ov-body ${clickThrough ? '' : 'cursor-move'}`}
+          style={{ '--ov-fs': `${style.font_size}px` } as CSSProperties}
         >
-          {errorMsg ? (
-            <div className="w-full flex items-center justify-between gap-3 text-sm text-amber-200 subtitle-shadow">
-              <span className="truncate">⚠ {errorMsg}</span>
-              {!clickThrough && (
-                <button
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={() => invoke('open_settings_window')}
-                  className="shrink-0 px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-xs text-white cursor-pointer"
-                >
-                  模型管理
-                </button>
-              )}
+          {style.show_audio_meter && (
+            <div className="ov-meter" title="系统音频捕获电平">
+              {METER_THRESHOLDS.map((threshold, idx) => {
+                const height = Math.max(16, Math.min(100, audioLevel * 100 * (0.85 + idx * 0.09)));
+                return (
+                  <i
+                    key={idx}
+                    style={{
+                      height: `${height}%`,
+                      backgroundColor: audioLevel >= threshold ? '#22d3ee' : '#52525b',
+                    }}
+                  />
+                );
+              })}
             </div>
-          ) : validActiveLine ? (
-            <div className="w-full leading-snug">
-              {settingsLoaded && style.bilingual && (
-                <div
-                  className="text-zinc-300/90 font-normal subtitle-shadow line-clamp-2"
-                  style={{
-                    fontSize: `${Math.max(12, Math.round(style.font_size * 0.72))}px`,
-                  }}
-                >
-                  {validActiveLine.source_text}
+          )}
+
+          <div className="ov-text">
+            <div ref={textRef}>
+              {errorMsg ? (
+                <div className="flex items-center justify-center gap-3 text-sm text-amber-200 subtitle-shadow">
+                  <span className="truncate">⚠ {errorMsg}</span>
+                  {!clickThrough && (
+                    <button
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={() => invoke('open_settings_window')}
+                      className="shrink-0 px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-xs text-white cursor-pointer"
+                    >
+                      模型管理
+                    </button>
+                  )}
                 </div>
-              )}
-              <div
-                className="font-semibold tracking-wide subtitle-shadow mt-0.5 text-white line-clamp-2"
-                style={{ fontSize: `${style.font_size}px` }}
-              >
-                {validActiveLine.translated_text ||
-                  (validActiveLine.is_translating && (
-                    <span className="text-white/60 text-sm font-normal">…</span>
-                  ))}
-              </div>
+              ) : validActiveLine ? (
+                <div key={validActiveLine.segment_id} className="ov-line">
+                  {settingsLoaded && style.bilingual && (
+                    <div className="ov-source subtitle-shadow">{validActiveLine.source_text}</div>
+                  )}
+                  <div className="ov-translation subtitle-shadow">
+                    {validActiveLine.translated_text ||
+                      (validActiveLine.is_translating && (
+                        <span className="text-white/60 text-sm font-normal">…</span>
+                      ))}
+                  </div>
+                </div>
+              ) : initialHint || showControls ? (
+                <div className="text-zinc-400 text-xs subtitle-shadow">
+                  实时字幕监听中（可按住拖动位置 · 悬停调节）
+                </div>
+              ) : null}
             </div>
-          ) : initialHint || showControls ? (
-            <div className="text-zinc-400 text-xs subtitle-shadow">
-              实时字幕监听中（可按住拖动位置 · 悬停调节）
-            </div>
-          ) : null}
+          </div>
+
+          {/* 右侧占位与左侧电平条对称，保证字幕文本始终居中 */}
+          <div className="ov-meta">
+            {validActiveLine && !errorMsg && (
+              <>
+                <span className="ov-dot" />
+                {validActiveLine.latency_ms > 0 && (
+                  <span className="ov-latency">{Math.round(validActiveLine.latency_ms)} ms</span>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>

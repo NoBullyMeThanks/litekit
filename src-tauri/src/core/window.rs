@@ -796,14 +796,17 @@ pub fn close_settings_window(app: &AppHandle) {
     }
 }
 
-/// 计算单句电影字幕条的紧凑高度（随字号与双语/仅译文模式自动适配，禁止用户手动拉大）。
+/// 计算单句电影字幕条的紧凑高度：只预留「顶部控制条 + 少量留白 + 一行原文 + 一行译文」，
+/// 实际高度由前端按真实文本行数二次校正（见 overlay 的 ResizeObserver 逻辑）。
 pub fn compute_overlay_height(font_size: u16, bilingual: bool) -> f64 {
+    const CHROME: f64 = 36.0;
     let fs = (font_size as f64).clamp(14.0, 36.0);
-    if bilingual {
-        (fs * 4.3 + 54.0).round().clamp(118.0, 210.0)
+    let content = if bilingual {
+        fs * 0.72 * 1.35 + fs * 1.3 + 2.0
     } else {
-        (fs * 2.9 + 46.0).round().clamp(88.0, 160.0)
-    }
+        fs * 1.3
+    };
+    (content.max(26.0) + CHROME).round().clamp(54.0, 240.0)
 }
 
 /// 按需创建透明、无边框、置顶、固定单句紧凑尺寸的悬浮字幕条窗口（支持拖动位置与鼠标穿透，禁用缩放）。
