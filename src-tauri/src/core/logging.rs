@@ -43,7 +43,7 @@ impl SharedFileWriter {
             let _ = fs::create_dir_all(parent);
         }
         rotate_log_if_needed(&path, MAX_LOG_BYTES);
-        let file = OpenOptions::new().create(true).append(true).open(&path).ok();
+        let file = open_append(&path);
         Self {
             path,
             file: Mutex::new(file),
@@ -60,11 +60,7 @@ impl SharedFileWriter {
             if need_rotate {
                 *guard = None;
                 rotate_log_if_needed(&self.path, MAX_LOG_BYTES);
-                *guard = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.path)
-                    .ok();
+                *guard = open_append(&self.path);
             }
             if let Some(ref mut f) = *guard {
                 let _ = f.write_all(buf);
@@ -75,6 +71,26 @@ impl SharedFileWriter {
         {
             let _ = io::stderr().write_all(buf);
         }
+    }
+}
+
+/// 以追加方式打开日志文件，并允许其它进程同时读取（方便运行中 `tail` 排查问题）。
+fn open_append(path: &Path) -> Option<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(path)
+            .ok()
+    }
+    #[cfg(not(windows))]
+    {
+        OpenOptions::new().create(true).append(true).open(path).ok()
     }
 }
 

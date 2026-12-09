@@ -74,6 +74,9 @@ pub async fn open_dict_hotkey_internal(app: &AppHandle) -> Result<(), String> {
         .await
         .ok()
         .flatten();
+    if selected.is_none() {
+        tracing::warn!("Alt+D 划词：未取到选中文本，将打开空白词典窗口");
+    }
     open_dict_with_query_internal(app, selected, true).await
 }
 
