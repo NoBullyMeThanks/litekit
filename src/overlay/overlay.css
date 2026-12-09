@@ -35,7 +35,7 @@
   padding: 24px 16px 8px;
 }
 
-/* 签名元素：5 根实时音频电平条（颜色沿用原来的青蓝 #22d3ee / 灰 #52525b） */
+/* 签名元素：5 根实时音频电平条（单色：亮条近白 / 暗条灰） */
 .ov-meter {
   flex: 0 0 auto;
   display: flex;
@@ -116,8 +116,8 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #22d3ee;
-  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.16);
+  background: #f2f2ef;
+  box-shadow: 0 0 0 3px rgba(242, 242, 239, 0.16);
 }
 
 .ov-latency {

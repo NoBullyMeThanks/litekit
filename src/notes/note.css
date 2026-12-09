@@ -1,13 +1,13 @@
 .note-window {
-  /* 便签沿用轻量词典浮窗的配色：白色 / #0f1218 双层底色 + teal 强调色，不再使用琥珀纸色。 */
+  /* 便签沿用轻量词典浮窗的黑白配色：纸白 / 近黑双层底色 + 墨色强调，无任何色相。 */
   --note-paper: 255 255 255;
-  --note-ink: #0f172a;
-  --note-muted: #64748b;
-  --note-accent: #0d9488;
-  --note-border-rgb: 15 23 42;
+  --note-ink: #111110;
+  --note-muted: #6b6b66;
+  --note-accent: #141413;
+  --note-border-rgb: 17 17 16;
   --note-border-alpha: .12;
-  --note-hover: rgb(15 23 42 / 6%);
-  --note-active: rgb(15 23 42 / 9%);
+  --note-hover: rgb(17 17 16 / 6%);
+  --note-active: rgb(17 17 16 / 9%);
   --note-border: rgb(var(--note-border-rgb) / calc(var(--note-border-alpha) * var(--note-opacity)));
   --note-opacity: .96;
   position: relative;
@@ -23,10 +23,10 @@
 }
 
 .note-window[data-theme="dark"] {
-  --note-paper: 15 18 24;
-  --note-ink: #f4f4f5;
-  --note-muted: #a1a1aa;
-  --note-accent: #2dd4bf;
+  --note-paper: 20 20 19;
+  --note-ink: #f2f2ef;
+  --note-muted: #a5a5a0;
+  --note-accent: #f2f2ef;
   --note-border-rgb: 255 255 255;
   --note-border-alpha: .14;
   --note-hover: rgb(255 255 255 / 10%);
@@ -86,23 +86,23 @@
 }
 .note-control:disabled { cursor: default; opacity: .5; }
 
-/* 置顶按钮与轻量词典浮窗完全一致：Pin / PinOff 图标 + 天蓝（浅色为蓝色）选中态。 */
-.note-pin { color: #a1a1aa; }
-.note-pin:hover { background-color: rgb(255 255 255 / 10%); color: #f4f4f5; }
+/* 置顶按钮与轻量词典浮窗完全一致：Pin / PinOff 图标 + 墨色选中态。 */
+.note-pin { color: #a5a5a0; }
+.note-pin:hover { background-color: rgb(255 255 255 / 10%); color: #f2f2ef; }
 .note-pin.is-pinned,
 .note-pin.is-pinned:hover {
-  background-color: rgb(56 189 248 / 15%);
-  color: #38bdf8;
+  background-color: rgb(255 255 255 / 12%);
+  color: #f2f2ef;
 }
-.note-window[data-theme="light"] .note-pin { color: #64748b; }
+.note-window[data-theme="light"] .note-pin { color: #6b6b66; }
 .note-window[data-theme="light"] .note-pin:hover {
-  background-color: rgb(15 23 42 / 6%);
-  color: #0f172a;
+  background-color: rgb(17 17 16 / 6%);
+  color: #111110;
 }
 .note-window[data-theme="light"] .note-pin.is-pinned,
 .note-window[data-theme="light"] .note-pin.is-pinned:hover {
-  background-color: #eff6ff;
-  color: #2563eb;
+  background-color: rgb(17 17 16 / 8%);
+  color: #141413;
 }
 
 .note-page {

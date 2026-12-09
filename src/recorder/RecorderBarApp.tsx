@@ -31,13 +31,11 @@ export function RecorderBarApp() {
     error: null,
   });
   const [copied, setCopied] = useState(false);
-  const [theme, setTheme] = useState<ThemeMode>('dark');
-
-  const isLight = theme === 'light';
+  const [theme, setTheme] = useState<ThemeMode>('light');
 
   useEffect(() => {
     invoke<AppSettings>('get_settings')
-      .then((s) => setTheme(s.theme ?? 'dark'))
+      .then((s) => setTheme(s.theme ?? 'light'))
       .catch(() => {});
 
     invoke<RecorderStatusEvent>('get_recorder_status')
@@ -50,7 +48,7 @@ export function RecorderBarApp() {
       setStatus(e.payload);
     });
     const unlistenSettings = listen<AppSettings>('settings:updated', (e) => {
-      setTheme(e.payload.theme ?? 'dark');
+      setTheme(e.payload.theme ?? 'light');
     });
 
     return () => {
@@ -79,34 +77,32 @@ export function RecorderBarApp() {
       <div
         onMouseDown={onDragStart}
         className={`w-full h-full rounded-full border px-3 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing transition-colors duration-200 ${
-          isLight
-            ? 'bg-white/95 border-slate-900/12 text-slate-900'
-            : 'bg-[#101217]/94 border-white/14 text-zinc-100'
+          'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]'
         }`}
       >
         {(status.state === 'recording' || status.state === 'paused') && (
           <>
             <div className="flex items-center gap-2 min-w-0">
               <GripVertical
-                className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-400' : 'text-zinc-500'}`}
+                className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]"
               />
               <span
                 className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                   status.state === 'paused'
-                    ? 'bg-amber-400'
-                    : 'bg-rose-500 animate-pulse shadow-[0_0_8px_rgba(244,63,94,0.8)]'
+                    ? 'bg-[var(--text-muted)]'
+                    : 'bg-[var(--ink)] animate-pulse'
                 }`}
               />
               <span
                 className={`text-xs font-mono font-medium tabular-nums ${
-                  isLight ? 'text-slate-900' : 'text-zinc-100'
+                  'text-[var(--text-primary)]'
                 }`}
               >
                 {formatTimer(status.elapsed_sec)}
               </span>
               <span
                 className={`px-1.5 py-0.5 rounded text-[10px] font-mono uppercase ${
-                  isLight ? 'bg-slate-900/[0.07] text-slate-600' : 'bg-white/[0.08] text-zinc-300'
+                  'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
                 }`}
               >
                 {status.format}
@@ -116,22 +112,18 @@ export function RecorderBarApp() {
             <div className="flex items-center gap-1">
               <button
                 onClick={() => invoke('toggle_recording_pause').catch(() => {})}
-                className={`p-1.5 rounded-full cursor-pointer transition ${
-                  isLight
-                    ? 'text-slate-600 hover:bg-slate-900/[0.07]'
-                    : 'text-zinc-300 hover:bg-white/10'
-                }`}
+                className="p-1.5 rounded-full cursor-pointer transition text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
                 title={status.state === 'paused' ? '继续录制' : '暂停'}
               >
                 {status.state === 'paused' ? (
-                  <Play className="w-3.5 h-3.5 fill-current text-emerald-500" />
+                  <Play className="w-3.5 h-3.5 fill-current text-[var(--text-primary)]" />
                 ) : (
                   <Pause className="w-3.5 h-3.5" />
                 )}
               </button>
               <button
                 onClick={() => invoke('stop_screen_recording').catch(() => {})}
-                className="px-2.5 py-1 rounded-full bg-rose-500 hover:bg-rose-400 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition"
+                className="px-2.5 py-1 rounded-full bg-[var(--ink)] hover:bg-[var(--ink)] text-[var(--ink-contrast)] text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition"
                 title="停止并保存 (Alt+5)"
               >
                 <Square className="w-3 h-3 fill-current" />
@@ -143,18 +135,16 @@ export function RecorderBarApp() {
 
         {status.state === 'saving' && (
           <div
-            className={`w-full flex items-center justify-center gap-2 text-xs ${
-              isLight ? 'text-slate-600' : 'text-zinc-300'
-            }`}
+            className="w-full flex items-center justify-center gap-2 text-xs text-[var(--text-secondary)]"
           >
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-500" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-primary)]" />
             正在封装 {status.format.toUpperCase()}...
           </div>
         )}
 
         {status.state === 'done' && (
           <>
-            <div className="flex items-center gap-1.5 min-w-0 text-xs text-emerald-500 font-medium">
+            <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-primary)] font-medium">
               <Check className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">已保存</span>
             </div>
@@ -168,13 +158,11 @@ export function RecorderBarApp() {
                       )
                     }
                     className={`px-2 py-1 rounded-full text-[11px] inline-flex items-center gap-1 cursor-pointer transition ${
-                      isLight
-                        ? 'bg-slate-900/[0.07] hover:bg-slate-900/[0.12] text-slate-700'
-                        : 'bg-white/[0.08] hover:bg-white/[0.15] text-zinc-200'
+                      'bg-[var(--bg-subtle)] hover:bg-[var(--bg-subtle-hover)] text-[var(--text-secondary)]'
                     }`}
                     title="在文件夹中定位"
                   >
-                    <FolderOpen className="w-3 h-3 text-cyan-500" />
+                    <FolderOpen className="w-3 h-3 text-[var(--text-primary)]" />
                     目录
                   </button>
                   <button
@@ -187,14 +175,12 @@ export function RecorderBarApp() {
                       window.setTimeout(() => setCopied(false), 1200);
                     }}
                     className={`p-1.5 rounded-full cursor-pointer transition ${
-                      isLight
-                        ? 'text-slate-600 hover:bg-slate-900/[0.07]'
-                        : 'text-zinc-300 hover:bg-white/10'
+                      'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
                     }`}
                     title="复制文件路径"
                   >
                     {copied ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />
                     ) : (
                       <Copy className="w-3.5 h-3.5" />
                     )}
@@ -204,9 +190,7 @@ export function RecorderBarApp() {
               <button
                 onClick={() => invoke('close_recorder_bar').catch(() => {})}
                 className={`p-1.5 rounded-full cursor-pointer transition ${
-                  isLight
-                    ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-900/[0.07]'
-                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/10'
+                  'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
                 }`}
                 title="关闭 (Esc)"
               >
@@ -218,13 +202,11 @@ export function RecorderBarApp() {
 
         {status.state === 'error' && (
           <>
-            <span className="text-[11px] text-rose-500 truncate">{status.error || '录屏失败'}</span>
+            <span className="text-[11px] text-[var(--text-primary)] truncate">⚠ {status.error || '录屏失败'}</span>
             <button
               onClick={() => invoke('close_recorder_bar').catch(() => {})}
               className={`p-1 rounded-full cursor-pointer shrink-0 ${
-                isLight
-                  ? 'text-slate-500 hover:bg-slate-900/[0.07]'
-                  : 'text-zinc-400 hover:bg-white/10'
+                'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
               }`}
             >
               <X className="w-3.5 h-3.5" />

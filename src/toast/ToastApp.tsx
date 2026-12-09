@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+﻿import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
@@ -7,10 +7,8 @@ import type { AppSettings, ThemeMode, ToastPayload } from '../shared/types';
 export function ToastApp() {
   const [payload, setPayload] = useState<ToastPayload | null>(null);
   const [visible, setVisible] = useState(false);
-  const [theme, setTheme] = useState<ThemeMode>('dark');
+  const [theme, setTheme] = useState<ThemeMode>('light');
   const fadeTimerRef = useRef<number | null>(null);
-
-  const isLight = theme === 'light';
 
   useEffect(() => {
     const applyPayload = (next: ToastPayload) => {
@@ -24,7 +22,7 @@ export function ToastApp() {
     };
 
     invoke<AppSettings>('get_settings')
-      .then((s) => setTheme(s.theme ?? 'dark'))
+      .then((s) => setTheme(s.theme ?? 'light'))
       .catch(() => {});
 
     invoke<ToastPayload | null>('get_latest_toast')
@@ -37,7 +35,7 @@ export function ToastApp() {
       applyPayload(e.payload);
     });
     const unlistenSettings = listen<AppSettings>('settings:updated', (e) => {
-      setTheme(e.payload.theme ?? 'dark');
+      setTheme(e.payload.theme ?? 'light');
     });
 
     return () => {
@@ -57,18 +55,14 @@ export function ToastApp() {
       className="w-full h-full flex items-center justify-center p-2 pointer-events-none"
     >
       <div
-        className={`max-w-full inline-flex items-center gap-2 px-3.5 py-2 rounded-full border transition-all duration-200 ${
+        className={`max-w-full inline-flex items-center gap-2 px-3.5 py-2 rounded-full border transition-all duration-200 bg-[var(--bg-elevated)] border-[var(--border-card)] shadow-[0_8px_24px_rgba(0,0,0,0.16)] text-[var(--text-primary)] ${
           visible ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1.5 scale-95'
-        } ${
-          isLight
-            ? 'bg-white/95 border-slate-900/12 text-slate-900'
-            : 'bg-[#101217]/95 border-white/14 text-zinc-100'
         }`}
       >
         {isOk ? (
-          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+          <CheckCircle2 className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
         ) : (
-          <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+          <AlertCircle className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
         )}
         <span className="text-xs font-medium leading-snug line-clamp-2 break-words">
           {payload.message}

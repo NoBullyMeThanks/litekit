@@ -8,9 +8,7 @@ import type { AppSettings, OcrResultPayload, ThemeMode } from '../shared/types';
 export function OcrResultApp() {
   const [data, setData] = useState<OcrResultPayload | null>(null);
   const [copiedKey, setCopiedKey] = useState<'trans' | 'src' | null>(null);
-  const [theme, setTheme] = useState<ThemeMode>('dark');
-
-  const isLight = theme === 'light';
+  const [theme, setTheme] = useState<ThemeMode>('light');
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -18,7 +16,7 @@ export function OcrResultApp() {
 
   useEffect(() => {
     invoke<AppSettings>('get_settings')
-      .then((s) => setTheme(s.theme ?? 'dark'))
+      .then((s) => setTheme(s.theme ?? 'light'))
       .catch(() => {});
 
     invoke<OcrResultPayload | null>('get_ocr_result')
@@ -32,7 +30,7 @@ export function OcrResultApp() {
       setCopiedKey(null);
     });
     const unlistenSettings = listen<AppSettings>('settings:updated', (e) => {
-      setTheme(e.payload.theme ?? 'dark');
+      setTheme(e.payload.theme ?? 'light');
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -69,40 +67,22 @@ export function OcrResultApp() {
 
   return (
     <div data-theme={theme} className="w-full h-full p-1.5">
-      <div
-        className={`w-full h-full rounded-2xl border flex flex-col overflow-hidden transition-colors duration-200 ${
-          isLight
-            ? 'bg-white/95 border-slate-900/12 text-slate-900'
-            : 'bg-[#0e1015]/94 border-white/14 text-zinc-100'
-        }`}
-      >
+      <div className="w-full h-full rounded-2xl border flex flex-col overflow-hidden transition-colors duration-200 bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]">
         {/* 顶栏与主体同色融合 */}
         <div
           onMouseDown={(e) => {
             if ((e.target as HTMLElement).closest('button')) return;
             getCurrentWindow().startDragging().catch(() => {});
           }}
-          className={`h-9 px-3 flex items-center justify-between border-b cursor-grab active:cursor-grabbing shrink-0 ${
-            isLight ? 'border-slate-900/[0.07]' : 'border-white/[0.07]'
-          }`}
+          className="h-9 px-3 flex items-center justify-between border-b border-[var(--border-hairline)] cursor-grab active:cursor-grabbing shrink-0"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <GripHorizontal
-              className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-400' : 'text-zinc-500'}`}
-            />
-            <span
-              className={`text-xs font-medium truncate ${
-                isLight ? 'text-slate-800' : 'text-zinc-200'
-              }`}
-            >
+            <GripHorizontal className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+            <span className="text-xs font-medium truncate text-[var(--text-primary)]">
               OCR 翻译
             </span>
             {data?.status === 'done' && data.elapsed_ms > 0 && (
-              <span
-                className={`text-[10px] font-mono shrink-0 ${
-                  isLight ? 'text-slate-400' : 'text-zinc-500'
-                }`}
-              >
+              <span className="text-[10px] font-mono shrink-0 text-[var(--text-muted)]">
                 {data.elapsed_ms} ms
               </span>
             )}
@@ -111,23 +91,15 @@ export function OcrResultApp() {
           <div className="flex items-center gap-1">
             <button
               onClick={handleReselect}
-              className={`px-2 py-1 rounded-md text-[11px] inline-flex items-center gap-1 cursor-pointer transition ${
-                isLight
-                  ? 'text-slate-600 hover:bg-slate-900/[0.06] hover:text-slate-900'
-                  : 'text-zinc-300 hover:bg-white/10'
-              }`}
+              className="px-2 py-1 rounded-md text-[11px] inline-flex items-center gap-1 cursor-pointer transition text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
               title="重新框选截图识字"
             >
-              <ScanText className="w-3 h-3 text-cyan-500" />
+              <ScanText className="w-3 h-3 text-[var(--text-primary)]" />
               重选
             </button>
             <button
               onClick={() => invoke('close_ocr_result').catch(() => {})}
-              className={`p-1 rounded-md cursor-pointer transition ${
-                isLight
-                  ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-900/[0.06]'
-                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/10'
-              }`}
+              className="p-1 rounded-md cursor-pointer transition text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
               title="关闭 (Esc)"
             >
               <X className="w-3.5 h-3.5" />
@@ -138,41 +110,29 @@ export function OcrResultApp() {
         {/* 内容区 */}
         <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 select-text">
           {isLoading ? (
-            <div
-              className={`h-full flex items-center justify-center gap-2 text-xs ${
-                isLight ? 'text-slate-500' : 'text-zinc-400'
-              }`}
-            >
-              <Loader2 className="w-4 h-4 animate-spin text-cyan-500" />
+            <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)]" />
               正在本地识别与翻译...
             </div>
           ) : (
             <>
               {data.error && !hasSource && (
-                <div
-                  className={`h-full flex items-center justify-center text-xs text-center px-4 ${
-                    isLight ? 'text-slate-500' : 'text-zinc-400'
-                  }`}
-                >
-                  {data.error}
+                <div className="h-full flex items-center justify-center text-xs text-center px-4 text-[var(--text-secondary)]">
+                  ⚠ {data.error}
                 </div>
               )}
 
               {hasTranslation && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] text-cyan-500 font-medium">译文</span>
+                    <span className="text-[11px] text-[var(--text-muted)] font-medium">译文</span>
                     <button
                       onClick={() => handleCopy(data.translated_text, 'trans')}
-                      className={`px-2 py-0.5 rounded-md text-[11px] inline-flex items-center gap-1 cursor-pointer transition select-none ${
-                        isLight
-                          ? 'bg-slate-900/[0.06] hover:bg-slate-900/[0.11] text-slate-700'
-                          : 'bg-white/[0.07] hover:bg-white/[0.13] text-zinc-200'
-                      }`}
+                      className="px-2 py-0.5 rounded-md text-[11px] inline-flex items-center gap-1 cursor-pointer transition select-none bg-[var(--bg-subtle)] hover:bg-[var(--bg-subtle-hover)] text-[var(--text-secondary)]"
                     >
                       {copiedKey === 'trans' ? (
                         <>
-                          <Check className="w-3 h-3 text-emerald-500" />
+                          <Check className="w-3 h-3 text-[var(--text-primary)]" />
                           已复制
                         </>
                       ) : (
@@ -183,11 +143,7 @@ export function OcrResultApp() {
                       )}
                     </button>
                   </div>
-                  <div
-                    className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                      isLight ? 'text-slate-900' : 'text-zinc-50'
-                    }`}
-                  >
+                  <div className="text-sm leading-relaxed whitespace-pre-wrap break-words text-[var(--text-primary)]">
                     {data.translated_text}
                   </div>
                 </div>
@@ -196,32 +152,20 @@ export function OcrResultApp() {
               {hasSource && (
                 <div
                   className={`space-y-1.5 ${
-                    hasTranslation
-                      ? isLight
-                        ? 'pt-2.5 border-t border-slate-900/[0.07]'
-                        : 'pt-2.5 border-t border-white/[0.07]'
-                      : ''
+                    hasTranslation ? 'pt-2.5 border-t border-[var(--border-hairline)]' : ''
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span
-                      className={`text-[11px] font-medium ${
-                        isLight ? 'text-slate-500' : 'text-zinc-400'
-                      }`}
-                    >
+                    <span className="text-[11px] font-medium text-[var(--text-muted)]">
                       {hasTranslation ? '原文' : '识别文本'}
                     </span>
                     <button
                       onClick={() => handleCopy(data.source_text, 'src')}
-                      className={`px-2 py-0.5 rounded-md text-[11px] inline-flex items-center gap-1 cursor-pointer transition select-none ${
-                        isLight
-                          ? 'bg-slate-900/[0.06] hover:bg-slate-900/[0.11] text-slate-700'
-                          : 'bg-white/[0.07] hover:bg-white/[0.13] text-zinc-300'
-                      }`}
+                      className="px-2 py-0.5 rounded-md text-[11px] inline-flex items-center gap-1 cursor-pointer transition select-none bg-[var(--bg-subtle)] hover:bg-[var(--bg-subtle-hover)] text-[var(--text-secondary)]"
                     >
                       {copiedKey === 'src' ? (
                         <>
-                          <Check className="w-3 h-3 text-emerald-500" />
+                          <Check className="w-3 h-3 text-[var(--text-primary)]" />
                           已复制
                         </>
                       ) : (
@@ -242,12 +186,8 @@ export function OcrResultApp() {
                     title="双击任意单词直接查词"
                     className={`whitespace-pre-wrap break-words leading-relaxed ${
                       hasTranslation
-                        ? isLight
-                          ? 'text-xs text-slate-500'
-                          : 'text-xs text-zinc-400'
-                        : isLight
-                          ? 'text-sm text-slate-900'
-                          : 'text-sm text-zinc-100'
+                        ? 'text-xs text-[var(--text-secondary)]'
+                        : 'text-sm text-[var(--text-primary)]'
                     }`}
                   >
                     {data.source_text}
@@ -256,7 +196,7 @@ export function OcrResultApp() {
               )}
 
               {data.error && hasSource && (
-                <div className="text-[11px] text-amber-500 pt-1">{data.error}</div>
+                <div className="text-[11px] text-[var(--text-primary)] pt-1">⚠ {data.error}</div>
               )}
             </>
           )}

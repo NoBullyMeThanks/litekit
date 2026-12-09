@@ -309,7 +309,7 @@ export function OverlayApp() {
               onClick={() => persistStyle({ bilingual: !style.bilingual })}
               className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition cursor-pointer ${
                 style.bilingual
-                  ? 'bg-indigo-500/30 text-indigo-200'
+                  ? 'bg-white/20 text-white'
                   : 'hover:bg-white/10 text-zinc-400'
               }`}
               title="切换双语 / 仅译文显示"
@@ -343,7 +343,7 @@ export function OverlayApp() {
 
             <button
               onClick={() => invoke('stop_subtitle')}
-              className="p-1 rounded-md hover:bg-red-500/20 text-red-500 cursor-pointer"
+              className="p-1 rounded-md hover:bg-white/15 text-zinc-300 cursor-pointer"
               title="停止实时字幕 (Alt+1)"
             >
               <Square className="w-3 h-3 fill-current" />
@@ -366,7 +366,7 @@ export function OverlayApp() {
                     key={idx}
                     style={{
                       height: `${height}%`,
-                      backgroundColor: audioLevel >= threshold ? '#22d3ee' : '#52525b',
+                      backgroundColor: audioLevel >= threshold ? '#f2f2ef' : '#52525b',
                     }}
                   />
                 );
@@ -377,7 +377,7 @@ export function OverlayApp() {
           <div className="ov-text">
             <div ref={textRef}>
               {errorMsg ? (
-                <div className="flex items-center justify-center gap-3 text-sm text-amber-200 subtitle-shadow">
+                <div className="flex items-center justify-center gap-3 text-sm text-white/90 subtitle-shadow">
                   <span className="truncate">⚠ {errorMsg}</span>
                   {!clickThrough && (
                     <button

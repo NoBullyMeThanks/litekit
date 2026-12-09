@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -30,7 +30,7 @@ function getInitialThemeFromUrl(): ThemeMode {
       return t;
     }
   } catch {}
-  return 'dark';
+  return 'light';
 }
 
 export function DictApp() {
@@ -125,7 +125,7 @@ export function DictApp() {
     invoke<AppSettings>('get_settings')
       .then((s) => {
         if (!active) return;
-        setTheme(s.theme ?? 'dark');
+        setTheme(s.theme ?? 'light');
         if (s.hotkeys?.dictionary) setDictHotkey(s.hotkeys.dictionary);
       })
       .catch(() => {});
@@ -163,7 +163,7 @@ export function DictApp() {
       }),
       listen<AppSettings>('settings:updated', (e) => {
         if (!active) return;
-        setTheme(e.payload.theme ?? 'dark');
+        setTheme(e.payload.theme ?? 'light');
         if (e.payload.hotkeys?.dictionary) setDictHotkey(e.payload.hotkeys.dictionary);
       }),
     ])
@@ -316,8 +316,8 @@ export function DictApp() {
       <div
         className={`w-full h-full rounded-2xl border flex flex-col overflow-hidden transition-colors duration-200 ${
           isLight
-            ? 'bg-white/97 border-slate-900/12 text-slate-900'
-            : 'bg-[#0f1218]/97 border-white/14 text-zinc-100'
+            ? 'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]'
+            : 'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]'
         }`}
       >
         {/* 顶部拖拽栏 + 窗口控制 */}
@@ -328,17 +328,17 @@ export function DictApp() {
             getCurrentWindow().startDragging().catch(() => {});
           }}
           className={`h-9 px-3 flex items-center justify-between border-b cursor-grab active:cursor-grabbing shrink-0 ${
-            isLight ? 'border-slate-900/[0.07]' : 'border-white/[0.07]'
+            'border-[var(--border-hairline)]'
           }`}
         >
           <div className="flex items-center gap-2 min-w-0">
             <GripHorizontal
-              className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-400' : 'text-zinc-500'}`}
+              className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]"
             />
-            <BookOpen className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+            <BookOpen className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />
             <span
               className={`text-xs font-semibold truncate ${
-                isLight ? 'text-slate-800' : 'text-zinc-200'
+                'text-[var(--text-primary)]'
               }`}
             >
               轻量词典
@@ -347,8 +347,8 @@ export function DictApp() {
               <span
                 className={`text-[10px] px-1.5 py-0.5 rounded-md truncate ${
                   isLight
-                    ? 'bg-slate-900/[0.05] text-slate-500'
-                    : 'bg-white/[0.06] text-zinc-400'
+                    ? 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                    : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
                 }`}
               >
                 {result.source_label}
@@ -363,12 +363,8 @@ export function DictApp() {
               onClick={handleTogglePin}
               className={`p-1 rounded-md cursor-pointer transition ${
                 pinned
-                  ? isLight
-                    ? 'text-blue-600 bg-blue-50'
-                    : 'text-sky-400 bg-sky-400/15'
-                  : isLight
-                    ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-900/[0.06]'
-                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/10'
+                  ? 'text-[var(--ink)] bg-[var(--ink-soft)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
               }`}
               title={pinned ? '取消钉选（失焦自动隐藏）' : '钉选窗口（保持置顶）'}
             >
@@ -380,8 +376,8 @@ export function DictApp() {
               onClick={() => invoke('close_dict_window_cmd').catch(() => {})}
               className={`p-1 rounded-md cursor-pointer transition ${
                 isLight
-                  ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-900/[0.06]'
-                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/10'
+                  ? 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
               }`}
               title="关闭 (Esc)"
             >
@@ -428,8 +424,8 @@ export function DictApp() {
             <div
               className={`absolute left-3 right-3 top-full mt-0.5 rounded-xl border p-1 z-30 shadow-xl ${
                 isLight
-                  ? 'bg-white border-slate-900/12'
-                  : 'bg-[#141822] border-white/12'
+                  ? 'bg-[var(--bg-elevated)] border-[var(--border-card)]'
+                  : 'bg-[var(--bg-elevated)] border-[var(--border-card)]'
               }`}
             >
               {suggestions.map((s) => (
@@ -482,14 +478,14 @@ export function DictApp() {
 
           {isLoading && (
             <div className="py-14 flex items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
-              <Loader2 className="w-4 h-4 animate-spin text-teal-500" />
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)]" />
               正在查询「{result?.query}」…
             </div>
           )}
 
           {result?.status === 'error' && (
-            <div className="py-10 text-center text-xs text-rose-400 px-4">
-              {result.error || '查询失败'}
+            <div className="py-10 text-center text-xs text-[var(--text-primary)] px-4">
+              ⚠ {result.error || '查询失败'}
             </div>
           )}
 
@@ -497,7 +493,7 @@ export function DictApp() {
             <div className="space-y-3 pt-1">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] text-teal-500 font-medium">译文</span>
+                  <span className="text-[11px] text-[var(--text-muted)] font-medium">译文</span>
                   <button
                     type="button"
                     onClick={handleCopySummary}
@@ -505,7 +501,7 @@ export function DictApp() {
                   >
                     {copied ? (
                       <>
-                        <Check className="w-3 h-3 text-emerald-500" />
+                        <Check className="w-3 h-3 text-[var(--text-primary)]" />
                         已复制
                       </>
                     ) : (
@@ -546,7 +542,7 @@ export function DictApp() {
                   >
                     {copied ? (
                       <>
-                        <Check className="w-3 h-3 text-emerald-500" />
+                        <Check className="w-3 h-3 text-[var(--text-primary)]" />
                         已复制
                       </>
                     ) : (
@@ -573,7 +569,7 @@ export function DictApp() {
                       >
                         <Volume2
                           className={`w-3 h-3 ${
-                            playingAudio === 'uk' ? 'text-teal-500 animate-pulse' : 'text-[var(--text-muted)]'
+                            playingAudio === 'uk' ? 'text-[var(--text-primary)] animate-pulse' : 'text-[var(--text-muted)]'
                           }`}
                         />
                         <span className="text-[var(--text-muted)]">英</span>
@@ -594,7 +590,7 @@ export function DictApp() {
                       >
                         <Volume2
                           className={`w-3 h-3 ${
-                            playingAudio === 'us' ? 'text-teal-500 animate-pulse' : 'text-[var(--text-muted)]'
+                            playingAudio === 'us' ? 'text-[var(--text-primary)] animate-pulse' : 'text-[var(--text-muted)]'
                           }`}
                         />
                         <span className="text-[var(--text-muted)]">美</span>
@@ -615,9 +611,7 @@ export function DictApp() {
                       <span
                         key={tag}
                         className={`text-[10px] font-medium px-1.5 py-0.5 rounded-md ${
-                          isLight
-                            ? 'bg-teal-50 text-teal-700 border border-teal-200/70'
-                            : 'bg-teal-500/12 text-teal-300 border border-teal-400/20'
+                          'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-card)]'
                         }`}
                       >
                         {tag}
@@ -635,7 +629,7 @@ export function DictApp() {
                       {m.pos && (
                         <span
                           className={`shrink-0 font-mono text-[11px] font-semibold min-w-[28px] ${
-                            isLight ? 'text-blue-600' : 'text-sky-400'
+                            'text-[var(--text-muted)]'
                           }`}
                         >
                           {m.pos}
@@ -695,19 +689,19 @@ export function DictApp() {
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium app-btn-subtle disabled:opacity-60 cursor-pointer select-none"
                   >
                     {aiLoading ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-primary)]" />
                     ) : (
-                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                      <Sparkles className="w-3.5 h-3.5 text-[var(--text-primary)]" />
                     )}
                     {aiLoading ? 'AI 解析中…' : 'AI 语境与词根详解'}
                   </button>
                 )}
 
-                {aiError && <div className="text-[11px] text-amber-500">{aiError}</div>}
+                {aiError && <div className="text-[11px] text-[var(--text-primary)]">⚠ {aiError}</div>}
 
                 {aiText && (
                   <div className="rounded-xl p-2.5 bg-[var(--bg-subtle)] space-y-1">
-                    <div className="flex items-center gap-1 text-[11px] font-medium text-amber-500">
+                    <div className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-primary)]">
                       <Sparkles className="w-3 h-3" />
                       AI 详解
                     </div>

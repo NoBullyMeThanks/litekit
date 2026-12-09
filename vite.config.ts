@@ -33,6 +33,15 @@ export default defineConfig({
     target: 'es2022',
     minify: 'esbuild',
     rollupOptions: {
+      output: {
+        // 便签用的 Tiptap/ProseMirror 体积接近 1MB，单独成块可避免单块过大：
+        // 既让首屏其它窗口不必加载编辑器，也规避 esbuild 在 Windows 上处理超大输入时的临时文件问题。
+        manualChunks(id) {
+          if (id.includes('prosemirror')) return 'prosemirror';
+          if (id.includes('@tiptap')) return 'tiptap';
+          return undefined;
+        },
+      },
       input: {
         overlay: resolve(__dirname, 'overlay.html'),
         settings: resolve(__dirname, 'settings.html'),

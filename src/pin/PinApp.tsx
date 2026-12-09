@@ -90,7 +90,7 @@ export function PinApp() {
             }
           }}
           className={`w-full h-full object-contain block rounded-lg ring-1 transition ${
-            hovered ? 'ring-cyan-400/80' : 'ring-white/25'
+            hovered ? 'ring-white/70' : 'ring-white/25'
           }`}
         />
       )}
@@ -106,7 +106,7 @@ export function PinApp() {
         <button
           onClick={() => setTranslucent((v) => !v)}
           className={`p-1 rounded cursor-pointer ${
-            translucent ? 'text-cyan-300 bg-cyan-500/20' : 'text-zinc-300 hover:bg-white/10'
+            translucent ? 'text-white bg-white/20' : 'text-zinc-300 hover:bg-white/10'
           }`}
           title="切换半透明对照"
         >
@@ -117,7 +117,7 @@ export function PinApp() {
           className="p-1 rounded text-zinc-300 hover:bg-white/10 cursor-pointer"
           title="复制 (Ctrl+C)"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+          {copied ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5" />}
         </button>
         <button
           onClick={handleSave}
@@ -128,7 +128,7 @@ export function PinApp() {
         </button>
         <button
           onClick={handleClose}
-          className="p-1 rounded text-zinc-400 hover:bg-red-500/25 hover:text-red-300 cursor-pointer"
+          className="p-1 rounded text-zinc-400 hover:bg-white/20 hover:text-white cursor-pointer"
           title="关闭 (Esc / 双击)"
         >
           <X className="w-3.5 h-3.5" />

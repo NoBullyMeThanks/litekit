@@ -1,84 +1,90 @@
 @import "tailwindcss";
 
-:root,
-[data-theme="dark"] {
-  color-scheme: dark;
-  --bg-app: #0b0d13;
-  --bg-sidebar: #10131a;
-  --bg-elevated: #141822;
-  --bg-card: rgba(255, 255, 255, 0.036);
-  --bg-card-hover: rgba(255, 255, 255, 0.058);
-  --bg-nav-active: rgba(255, 255, 255, 0.085);
-  --bg-subtle: rgba(255, 255, 255, 0.06);
-  --bg-subtle-hover: rgba(255, 255, 255, 0.11);
-  --bg-active: rgba(255, 255, 255, 0.095);
-  --bg-input: #12151e;
-  --bg-kbd: rgba(255, 255, 255, 0.065);
-  --bg-canvas-glow: radial-gradient(
-    ellipse 75% 42% at 50% -12%,
-    rgba(56, 189, 248, 0.1),
-    transparent 65%
-  );
-  --border-hairline: rgba(255, 255, 255, 0.065);
-  --border-card: rgba(255, 255, 255, 0.085);
-  --border-strong: rgba(56, 189, 248, 0.35);
-  --border-kbd: rgba(255, 255, 255, 0.12);
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  --shadow-card-hover:
-    inset 0 1px 0 rgba(255, 255, 255, 0.11),
-    0 10px 28px -10px rgba(0, 0, 0, 0.65);
-  --shadow-card-selected: inset 0 1px 0 rgba(56, 189, 248, 0.2);
-  --shadow-nav-active: inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  --shadow-kbd: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
-  --text-primary: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
-  --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.085);
-  --accent-border: rgba(56, 189, 248, 0.4);
-  --scrollbar-thumb: rgba(161, 161, 170, 0.22);
-  --scrollbar-thumb-hover: rgba(161, 161, 170, 0.4);
-}
+/* ---------------------------------------------------------------------------
+   LiteKit 黑白设计系统
+   全部界面只使用中性灰阶：以「墨色 (--ink)」代替原先的蓝色强调色，
+   状态差异依靠明暗、填充与描边表达，不再出现任何色相。
+--------------------------------------------------------------------------- */
 
+:root,
 [data-theme="light"] {
   color-scheme: light;
-  --bg-app: #fafbfd;
-  --bg-sidebar: #f3f5f8;
+  --bg-app: #fafaf9;
+  --bg-sidebar: #f4f4f2;
   --bg-elevated: #ffffff;
   --bg-card: #ffffff;
   --bg-card-hover: #ffffff;
   --bg-nav-active: #ffffff;
-  --bg-subtle: rgba(15, 23, 42, 0.048);
-  --bg-subtle-hover: rgba(15, 23, 42, 0.088);
-  --bg-active: rgba(15, 23, 42, 0.075);
+  --bg-subtle: rgba(17, 17, 16, 0.045);
+  --bg-subtle-hover: rgba(17, 17, 16, 0.08);
+  --bg-active: rgba(17, 17, 16, 0.07);
   --bg-input: #ffffff;
-  --bg-kbd: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  --bg-kbd: #ffffff;
   --bg-canvas-glow: none;
-  --border-hairline: rgba(15, 23, 42, 0.075);
-  --border-card: rgba(15, 23, 42, 0.085);
-  --border-strong: rgba(37, 99, 235, 0.28);
-  --border-kbd: rgba(15, 23, 42, 0.12);
-  --shadow-card:
-    0 1px 2px rgba(15, 23, 42, 0.04),
-    0 4px 12px -4px rgba(15, 23, 42, 0.04);
+  --border-hairline: rgba(17, 17, 16, 0.07);
+  --border-card: rgba(17, 17, 16, 0.085);
+  --border-strong: rgba(17, 17, 16, 0.2);
+  --border-kbd: rgba(17, 17, 16, 0.13);
+  --shadow-card: 0 1px 2px rgba(17, 17, 16, 0.04);
   --shadow-card-hover:
-    0 8px 22px -6px rgba(15, 23, 42, 0.11),
-    0 2px 6px -2px rgba(15, 23, 42, 0.05);
-  --shadow-card-selected:
-    0 2px 8px -2px rgba(37, 99, 235, 0.12),
-    0 1px 2px rgba(15, 23, 42, 0.04);
+    0 8px 20px -8px rgba(17, 17, 16, 0.16),
+    0 1px 2px rgba(17, 17, 16, 0.05);
+  --shadow-card-selected: 0 1px 2px rgba(17, 17, 16, 0.05);
   --shadow-nav-active:
-    0 1px 3px rgba(15, 23, 42, 0.07),
-    0 0 0 1px rgba(15, 23, 42, 0.05);
-  --shadow-kbd: 0 1px 0 rgba(15, 23, 42, 0.07);
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --accent: #2563eb;
-  --accent-soft: rgba(37, 99, 235, 0.055);
-  --accent-border: rgba(37, 99, 235, 0.42);
-  --scrollbar-thumb: rgba(100, 116, 139, 0.22);
-  --scrollbar-thumb-hover: rgba(100, 116, 139, 0.42);
+    0 1px 2px rgba(17, 17, 16, 0.06),
+    0 0 0 1px rgba(17, 17, 16, 0.05);
+  --shadow-kbd: 0 1px 0 rgba(17, 17, 16, 0.05);
+  --text-primary: #111110;
+  --text-secondary: #63635e;
+  --text-muted: #9a9a94;
+  --accent: #141413;
+  --accent-soft: rgba(17, 17, 16, 0.055);
+  --accent-border: rgba(17, 17, 16, 0.22);
+  --ink: #141413;
+  --ink-soft: rgba(17, 17, 16, 0.055);
+  --ink-border: rgba(17, 17, 16, 0.22);
+  --ink-contrast: #ffffff;
+  --scrollbar-thumb: rgba(17, 17, 16, 0.18);
+  --scrollbar-thumb-hover: rgba(17, 17, 16, 0.34);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: #0a0a09;
+  --bg-sidebar: #0e0e0d;
+  --bg-elevated: #161615;
+  --bg-card: #141413;
+  --bg-card-hover: #191918;
+  --bg-nav-active: #1a1a19;
+  --bg-subtle: rgba(255, 255, 255, 0.055);
+  --bg-subtle-hover: rgba(255, 255, 255, 0.1);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-input: #121211;
+  --bg-kbd: #191918;
+  --bg-canvas-glow: none;
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-card: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --border-kbd: rgba(255, 255, 255, 0.13);
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-card-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 10px 26px -12px rgba(0, 0, 0, 0.8);
+  --shadow-card-selected: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-nav-active: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-kbd: inset 0 -1px 0 rgba(0, 0, 0, 0.5);
+  --text-primary: #f2f2ef;
+  --text-secondary: #a5a5a0;
+  --text-muted: #76766f;
+  --accent: #f2f2ef;
+  --accent-soft: rgba(255, 255, 255, 0.07);
+  --accent-border: rgba(255, 255, 255, 0.28);
+  --ink: #f2f2ef;
+  --ink-soft: rgba(255, 255, 255, 0.07);
+  --ink-border: rgba(255, 255, 255, 0.28);
+  --ink-contrast: #0a0a09;
+  --scrollbar-thumb: rgba(242, 242, 239, 0.16);
+  --scrollbar-thumb-hover: rgba(242, 242, 239, 0.3);
 }
 
 @layer base {
@@ -171,13 +177,55 @@
 }
 
 .app-card-selected {
-  border-color: var(--accent-border) !important;
-  background-color: var(--accent-soft) !important;
+  border-color: var(--ink) !important;
+  background-color: var(--bg-card) !important;
   box-shadow: var(--shadow-card-selected) !important;
 }
 
 [data-theme="light"] .app-card-selected {
   background-color: #ffffff !important;
+}
+
+/* 深色主题下的黑白图块：白底黑形，与浅色主题互为反相 */
+.tool-tile {
+  display: block;
+  flex: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 工具箱/迷你栏字形图标：用遮罩跟随文字颜色，深色主题自动反白 */
+.nav-glyph {
+  display: inline-block;
+  flex: none;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
+.nav-glyph--toolbox {
+  -webkit-mask-image: url("./assets/ui/toolbox-glyph.png");
+  mask-image: url("./assets/ui/toolbox-glyph.png");
+}
+
+.nav-glyph--panel {
+  -webkit-mask-image: url("./assets/ui/panel-glyph.png");
+  mask-image: url("./assets/ui/panel-glyph.png");
+}
+
+/* 运行中/录制中的墨色实心胶囊（单色界面用反白强调代替红绿状态色） */
+.app-live-chip {
+  background-color: var(--ink);
+  color: var(--ink-contrast);
+  border: 1px solid var(--ink);
+}
+
+.app-live-dot {
+  background-color: var(--ink-contrast);
 }
 
 @keyframes attention-flash-twice {
@@ -207,20 +255,20 @@
   border-radius: inherit;
   pointer-events: none;
   z-index: 10;
-  background-color: rgba(56, 189, 248, 0.24);
-  border: 1.5px solid rgba(56, 189, 248, 0.85);
+  background-color: rgba(17, 17, 16, 0.1);
+  border: 1.5px solid rgba(17, 17, 16, 0.6);
   box-shadow:
-    0 0 0 3px rgba(56, 189, 248, 0.24),
-    inset 0 0 28px rgba(56, 189, 248, 0.16);
+    0 0 0 3px rgba(17, 17, 16, 0.1),
+    inset 0 0 28px rgba(17, 17, 16, 0.06);
   animation: attention-flash-twice 1.5s ease-in-out 1 both;
 }
 
-[data-theme="light"] .app-attention-flash::after {
-  background-color: rgba(37, 99, 235, 0.16);
-  border: 1.5px solid rgba(37, 99, 235, 0.78);
+[data-theme="dark"] .app-attention-flash::after {
+  background-color: rgba(255, 255, 255, 0.12);
+  border: 1.5px solid rgba(255, 255, 255, 0.6);
   box-shadow:
-    0 0 0 3px rgba(37, 99, 235, 0.2),
-    inset 0 0 24px rgba(37, 99, 235, 0.1);
+    0 0 0 3px rgba(255, 255, 255, 0.1),
+    inset 0 0 24px rgba(255, 255, 255, 0.08);
 }
 
 .app-kbd {
@@ -248,8 +296,8 @@
 
 .app-input:focus {
   outline: none;
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--ink-border);
+  box-shadow: 0 0 0 3px var(--ink-soft);
 }
 
 .subtitle-shadow {

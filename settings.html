@@ -8,8 +8,8 @@
       (function () {
         try {
           var t = new URLSearchParams(window.location.search).get('theme');
-          var theme = t === 'light' ? 'light' : 'dark';
-          var bg = theme === 'light' ? '#fafbfd' : '#0b0d13';
+          var theme = t === 'dark' ? 'dark' : 'light';
+          var bg = theme === 'light' ? '#fafaf9' : '#0a0a09';
           document.documentElement.setAttribute('data-theme', theme);
           document.documentElement.style.backgroundColor = bg;
         } catch (e) {}

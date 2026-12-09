@@ -491,7 +491,7 @@ export function SelectorApp() {
       }
       ctx.restore();
 
-      ctx.strokeStyle = '#22d3ee';
+      ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
     } else if (!selection && isActiveMonitor && !otherHasSelection && hoverWin) {
@@ -508,7 +508,7 @@ export function SelectorApp() {
       ctx.restore();
 
       ctx.save();
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
       ctx.lineWidth = 2;
       ctx.strokeRect(hx + 1, hy + 1, Math.max(0, hw - 2), Math.max(0, hh - 2));
       ctx.restore();
@@ -1112,7 +1112,7 @@ export function SelectorApp() {
       {/* 悬停自动识别软件窗口时的尺寸与快捷提示角标 */}
       {hoverViewportRect && hoverWin && (
         <div
-          className="fixed z-20 pointer-events-none px-2 py-0.5 rounded bg-zinc-950/88 border border-sky-400/40 text-[11px] font-mono text-zinc-100 flex items-center gap-1.5 shadow-lg"
+          className="fixed z-20 pointer-events-none px-2 py-0.5 rounded bg-zinc-950/88 border border-white/20 text-[11px] font-mono text-zinc-100 flex items-center gap-1.5 shadow-lg"
           style={{
             left: Math.max(8, Math.min(window.innerWidth - 220, hoverViewportRect.x)),
             top:
@@ -1122,7 +1122,7 @@ export function SelectorApp() {
           <span>
             {hoverWin.w} × {hoverWin.h}
           </span>
-          <span className="text-zinc-400 font-sans text-[10px]">单击选定 · 拖动自选</span>
+          <span className="text-white/60 font-sans text-[10px]">单击选定 · 拖动自选</span>
         </div>
       )}
 
@@ -1157,7 +1157,7 @@ export function SelectorApp() {
             <div
               key={id}
               onMouseDown={startResizeHandle(id)}
-              className={`fixed z-20 w-2.5 h-2.5 -ml-1.5 -mt-1.5 rounded-full bg-white border border-cyan-500 shadow ${cursor}`}
+              className={`fixed z-20 w-2.5 h-2.5 -ml-1.5 -mt-1.5 rounded-full bg-white border border-white shadow-[0_0_0_1px_rgba(0,0,0,0.55)] ${cursor}`}
               style={{ left: hx, top: hy }}
             />
           ))}
@@ -1189,7 +1189,7 @@ export function SelectorApp() {
             color,
             fontSize: `${Math.max(16, strokeWidth * 4 + 10)}px`,
           }}
-          className="fixed z-30 min-w-[120px] px-2 py-0.5 rounded bg-zinc-950/80 border border-cyan-400/80 font-semibold outline-none subtitle-shadow placeholder-zinc-400/70"
+          className="fixed z-30 min-w-[120px] px-2 py-0.5 rounded bg-zinc-950/80 border border-white/80 font-semibold outline-none subtitle-shadow placeholder-white/40"
         />
       )}
 
@@ -1208,7 +1208,7 @@ export function SelectorApp() {
             }}
             className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-xs text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer transition"
           >
-            <Maximize2 className="w-3.5 h-3.5 text-cyan-400" />
+            <Maximize2 className="w-3.5 h-3.5 text-white" />
             选定当前全屏
           </button>
           <button
@@ -1265,7 +1265,7 @@ export function SelectorApp() {
               {...tipBind(recAudio ? '录制系统声音' : '仅录画面（静音）')}
             >
               {recAudio ? (
-                <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
+                <Volume2 className="w-3.5 h-3.5 text-white" />
               ) : (
                 <VolumeX className="w-3.5 h-3.5" />
               )}
@@ -1277,7 +1277,7 @@ export function SelectorApp() {
             <button
               disabled={busy}
               onClick={handleStartRecord}
-              className="px-2.5 py-1.5 rounded-lg bg-red-500 hover:bg-red-400 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
+              className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-white text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
             >
               <Circle className="w-3 h-3 fill-current" />
               开始录制
@@ -1286,7 +1286,7 @@ export function SelectorApp() {
 
           <button
             onClick={() => invoke('cancel_screenshot')}
-            className="p-1.5 rounded-lg text-zinc-400 hover:bg-red-500/20 hover:text-red-300 cursor-pointer"
+            className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/12 hover:text-white cursor-pointer"
             {...tipBind('取消', 'Esc')}
           >
             <X className="w-4 h-4" />
@@ -1318,7 +1318,7 @@ export function SelectorApp() {
               }}
               className={`p-1.5 rounded-lg transition cursor-pointer ${
                 tool === id
-                  ? 'bg-cyan-500/25 text-cyan-300'
+                  ? 'bg-white/20 text-white'
                   : 'text-zinc-300 hover:bg-white/10'
               }`}
               {...tipBind(label)}
@@ -1384,7 +1384,7 @@ export function SelectorApp() {
             <button
               disabled={busy}
               onClick={handleOcrRecognize}
-              className="p-1.5 rounded-lg text-cyan-300 hover:bg-cyan-500/15 cursor-pointer"
+              className="p-1.5 rounded-lg text-zinc-200 hover:bg-white/12 cursor-pointer"
             >
               <ScanText className="w-4 h-4" />
             </button>
@@ -1394,7 +1394,7 @@ export function SelectorApp() {
             <button
               disabled={busy}
               onClick={handleOcrTrack}
-              className="p-1.5 rounded-lg text-cyan-300 hover:bg-cyan-500/15 cursor-pointer"
+              className="p-1.5 rounded-lg text-zinc-200 hover:bg-white/12 cursor-pointer"
             >
               <Subtitles className="w-4 h-4" />
             </button>
@@ -1425,7 +1425,7 @@ export function SelectorApp() {
           <span className="inline-flex" {...tipBind('添加到便签')}>
             <button type="button" aria-label="添加到便签" disabled={busy}
               onClick={handleAddToNote}
-              className="p-1.5 rounded-lg text-amber-300 hover:bg-amber-500/15 disabled:opacity-40 cursor-pointer"
+              className="p-1.5 rounded-lg text-zinc-200 hover:bg-white/12 disabled:opacity-40 cursor-pointer"
             >
               <StickyNote className="w-4 h-4" />
             </button>
@@ -1433,7 +1433,7 @@ export function SelectorApp() {
 
           <button
             onClick={() => invoke('cancel_screenshot')}
-            className="p-1.5 rounded-lg text-zinc-400 hover:bg-red-500/20 hover:text-red-300 cursor-pointer"
+            className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/12 hover:text-white cursor-pointer"
             {...tipBind('取消', 'Esc')}
           >
             <X className="w-4 h-4" />
@@ -1443,7 +1443,7 @@ export function SelectorApp() {
             <button
               disabled={busy}
               onClick={handleCopy}
-              className="ml-0.5 px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+              className="ml-0.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-zinc-100 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
             >
               <Check className="w-3.5 h-3.5 stroke-[2.5]" />
             </button>

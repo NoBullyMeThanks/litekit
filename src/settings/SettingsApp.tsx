@@ -1,16 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import logo24 from '../assets/logo-24.png';
 import logo48 from '../assets/logo-48.png';
 import logo96 from '../assets/logo-96.png';
+import logo24Dark from '../assets/logo-24-dark.png';
+import logo48Dark from '../assets/logo-48-dark.png';
+import logo96Dark from '../assets/logo-96-dark.png';
+import tileSubtitle from '../assets/tools/subtitle.png';
+import tileSubtitleDark from '../assets/tools/subtitle-dark.png';
+import tileScreenshot from '../assets/tools/screenshot.png';
+import tileScreenshotDark from '../assets/tools/screenshot-dark.png';
+import tileDict from '../assets/tools/dict.png';
+import tileDictDark from '../assets/tools/dict-dark.png';
+import tileNote from '../assets/tools/note.png';
+import tileNoteDark from '../assets/tools/note-dark.png';
+import tileRecorder from '../assets/tools/recorder.png';
+import tileRecorderDark from '../assets/tools/recorder-dark.png';
+import tileTransfer from '../assets/tools/transfer.png';
+import tileTransferDark from '../assets/tools/transfer-dark.png';
 import {
   AlertCircle,
   AudioLines,
   BookOpen,
-  Cable,
-  Camera,
   Check,
   CheckCircle2,
   ChevronsUpDown,
@@ -21,23 +34,19 @@ import {
   FolderOpen,
   Gauge,
   Globe,
-  LayoutGrid,
   Loader2,
   Maximize2,
   Minimize2,
   Minus,
   Moon,
-  PanelTop,
   RefreshCw,
   RotateCcw,
   ScanText,
   Settings,
   Sparkles,
   Square,
-  StickyNote,
   Sun,
   Trash2,
-  Video,
   WifiOff,
   X,
   Zap,
@@ -147,63 +156,42 @@ function isModifierKey(key: string): boolean {
   return key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'Meta';
 }
 
+/** 工具卡片图标：黑白图块（浅色主题黑底白形，深色主题白底黑形） */
+const TOOL_TILES: Record<string, { light: string; dark: string }> = {
+  'realtime-subtitle': { light: tileSubtitle, dark: tileSubtitleDark },
+  'screenshot-annotate': { light: tileScreenshot, dark: tileScreenshotDark },
+  dictionary: { light: tileDict, dark: tileDictDark },
+  'sticky-notes': { light: tileNote, dark: tileNoteDark },
+  'lightweight-recorder': { light: tileRecorder, dark: tileRecorderDark },
+  'file-transfer': { light: tileTransfer, dark: tileTransferDark },
+};
+
+const TOOL_TAGLINES: Record<string, string> = {
+  'realtime-subtitle': '系统音频实时识别与双语悬浮字幕',
+  'screenshot-annotate': '标注贴图、识字翻译与硬字幕追踪',
+  dictionary: '划词查词、音标发音、双语例句',
+  'sticky-notes': '本地保存文字、链接和图片',
+  'lightweight-recorder': '硬件加速 MP4 录屏与轻量 GIF 导出',
+  'file-transfer': '手机扫码，双向传输原文件',
+};
+
 function toolMeta(id: string) {
-  switch (id) {
-    case 'file-transfer':
-      return {
-        icon: Cable,
-        accentLight: 'bg-teal-50 text-teal-700 ring-1 ring-inset ring-teal-600/15',
-        accentDark: 'bg-teal-400/14 text-teal-300 ring-1 ring-inset ring-teal-400/25',
-        tagline: '手机扫码，双向传输原文件',
-      };
-    case 'realtime-subtitle':
-      return {
-        icon: AudioLines,
-        accentLight:
-          'bg-gradient-to-br from-blue-50 to-blue-100/90 text-blue-600 ring-1 ring-inset ring-blue-600/12',
-        accentDark: 'bg-sky-400/12 text-sky-400 ring-1 ring-inset ring-sky-400/25',
-        tagline: '系统音频实时识别与双语悬浮字幕',
-      };
-    case 'screenshot-annotate':
-      return {
-        icon: Camera,
-        accentLight:
-          'bg-gradient-to-br from-violet-50 to-violet-100/90 text-violet-600 ring-1 ring-inset ring-violet-600/12',
-        accentDark: 'bg-violet-400/14 text-violet-400 ring-1 ring-inset ring-violet-400/25',
-        tagline: '标注贴图、识字翻译与硬字幕追踪',
-      };
-    case 'lightweight-recorder':
-      return {
-        icon: Video,
-        accentLight:
-          'bg-gradient-to-br from-rose-50 to-rose-100/90 text-rose-600 ring-1 ring-inset ring-rose-600/12',
-        accentDark: 'bg-rose-400/14 text-rose-400 ring-1 ring-inset ring-rose-400/25',
-        tagline: '硬件加速 MP4 录屏与轻量 GIF 导出',
-      };
-    case 'sticky-notes':
-      return {
-        icon: StickyNote,
-        accentLight: 'bg-slate-500/10 text-slate-600 ring-1 ring-inset ring-slate-900/10',
-        accentDark: 'bg-white/10 text-zinc-300 ring-1 ring-inset ring-white/15',
-        tagline: '本地保存文字、链接和图片',
-      };
-    case 'dictionary':
-      return {
-        icon: BookOpen,
-        accentLight:
-          'bg-gradient-to-br from-teal-50 to-teal-100/90 text-teal-600 ring-1 ring-inset ring-teal-600/12',
-        accentDark: 'bg-teal-400/14 text-teal-400 ring-1 ring-inset ring-teal-400/25',
-        tagline: '划词查词、音标发音、双语例句',
-      };
-    default:
-      return {
-        icon: LayoutGrid,
-        accentLight: 'bg-slate-500/10 text-slate-600',
-        accentDark: 'bg-white/10 text-zinc-300',
-        tagline: '',
-      };
-  }
+  return {
+    tile: TOOL_TILES[id] ?? null,
+    tagline: TOOL_TAGLINES[id] ?? '',
+  };
 }
+
+const NAV_ITEMS: Array<{
+  id: NavTab;
+  label: string;
+  icon?: React.ComponentType<{ className?: string }>;
+  glyph?: string;
+}> = [
+  { id: 'toolbox', label: '工具箱', glyph: 'nav-glyph--toolbox' },
+  { id: 'models', label: '模型管理', icon: Cpu },
+  { id: 'settings', label: '设置', icon: Settings },
+];
 
 function ToggleSwitch({
   checked,
@@ -219,12 +207,12 @@ function ToggleSwitch({
       aria-checked={checked}
       onClick={() => onChange(!checked)}
       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer ${
-        checked ? 'bg-blue-600' : 'bg-[var(--border-strong)]'
+        checked ? 'bg-[var(--ink)]' : 'bg-[var(--text-muted)]'
       }`}
     >
       <span
-        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
-          checked ? 'translate-x-4.5' : 'translate-x-1'
+        className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-sm transition-transform duration-200 ${
+          checked ? 'translate-x-4.5 bg-[var(--ink-contrast)]' : 'translate-x-1 bg-white'
         }`}
       />
     </button>
@@ -239,7 +227,7 @@ function getInitialThemeFromUrl(): ThemeMode {
       return t;
     }
   } catch {}
-  return 'dark';
+  return 'light';
 }
 
 export function SettingsApp() {
@@ -454,7 +442,7 @@ export function SettingsApp() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    document.documentElement.style.backgroundColor = theme === 'light' ? '#fafbfd' : '#0b0d13';
+    document.documentElement.style.backgroundColor = theme === 'light' ? '#fafaf9' : '#0a0a09';
   }, [theme]);
 
   useEffect(() => {
@@ -854,8 +842,6 @@ export function SettingsApp() {
     translator: LocalTranslatorKind;
     recorderPatch?: Partial<RecorderSettingsConfig>;
     icon: React.ComponentType<{ className?: string }>;
-    dotLight: string;
-    dotDark: string;
     ready: boolean;
     badge: string | null;
   }> = [
@@ -867,8 +853,6 @@ export function SettingsApp() {
       translator: 'online_free',
       recorderPatch: { mp4_fps: 30, gif_fps: 12 },
       icon: Feather,
-      dotLight: 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.16)]',
-      dotDark: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]',
       ready: senseVoiceReady,
       badge: !senseVoiceReady ? '待下载' : null,
     },
@@ -879,8 +863,6 @@ export function SettingsApp() {
       asr: 'sense_voice',
       translator: 'custom_api',
       icon: Sparkles,
-      dotLight: 'bg-sky-500 shadow-[0_0_0_3px_rgba(14,165,233,0.16)]',
-      dotDark: 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.75)]',
       ready: senseVoiceReady && customApiReady,
       badge: !customApiReady ? '待配置' : !senseVoiceReady ? '待下载' : null,
     },
@@ -891,8 +873,6 @@ export function SettingsApp() {
       asr: settings.asr_engine,
       translator: 'qwen25_local',
       icon: WifiOff,
-      dotLight: 'bg-indigo-500 shadow-[0_0_0_3px_rgba(99,102,241,0.16)]',
-      dotDark: 'bg-indigo-400 shadow-[0_0_8px_rgba(129,140,248,0.75)]',
       ready: activeAsrReady && qwenReady && ecdictReady,
       badge: !activeAsrReady || !qwenReady || !ecdictReady ? '待下载' : null,
     },
@@ -904,8 +884,6 @@ export function SettingsApp() {
       translator: 'online_free',
       recorderPatch: { resolution: 'original', mp4_fps: 60 },
       icon: Gauge,
-      dotLight: 'bg-violet-500 shadow-[0_0_0_3px_rgba(139,92,246,0.16)]',
-      dotDark: 'bg-violet-400 shadow-[0_0_8px_rgba(167,139,250,0.75)]',
       ready: whisperReady,
       badge: !whisperReady ? '待下载' : null,
     },
@@ -920,6 +898,7 @@ export function SettingsApp() {
           ? 'performance'
           : 'lightweight';
   const activeMode = runModes.find((m) => m.id === activeModeId) ?? runModes[0];
+  const ActiveModeIcon = activeMode.icon;
 
   const handleSelectRunMode = async (modeId: RunModeId) => {
     setModeMenuOpen(false);
@@ -1074,11 +1053,7 @@ export function SettingsApp() {
                 </span>
                 {selected && (
                   <span
-                    className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 ${
-                      isLight
-                        ? 'bg-blue-50 text-blue-600'
-                        : 'bg-sky-400/15 text-sky-300'
-                    }`}
+                    className="text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 bg-[var(--ink-soft)] text-[var(--ink)]"
                   >
                     使用中
                   </span>
@@ -1091,19 +1066,15 @@ export function SettingsApp() {
               >
                 {installed ? (
                   <>
-                    <span
-                      className={`inline-flex items-center gap-1 text-xs font-medium px-1 ${
-                        isLight ? 'text-emerald-600' : 'text-emerald-400'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                    <span className="inline-flex items-center gap-1 text-xs font-medium px-1 text-[var(--text-secondary)]">
+                      <CheckCircle2 className="w-4 h-4 text-[var(--text-primary)]" />
                       已安装
                     </span>
                     <button
                       type="button"
                       disabled={Boolean(downloadingId)}
                       onClick={() => handleDeletePackage(opts.pkgId)}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer disabled:opacity-40 transition"
+                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-40 transition"
                       title="删除模型"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -1140,13 +1111,13 @@ export function SettingsApp() {
 
         {isBusy && progress && (
           <div className="space-y-1.5 pt-1 border-t border-[var(--border-hairline)]">
-            <div className="flex justify-between text-xs text-blue-500">
+            <div className="flex justify-between text-xs text-[var(--text-secondary)]">
               <span className="truncate pr-2">{progress.stage}</span>
               <span className="font-mono shrink-0">{progress.percent.toFixed(0)}%</span>
             </div>
             <div className="h-1.5 w-full rounded-full bg-[var(--bg-subtle)] overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 transition-all duration-150"
+                className="h-full bg-[var(--ink)] transition-all duration-150"
                 style={{ width: `${Math.max(3, progress.percent)}%` }}
               />
             </div>
@@ -1170,15 +1141,13 @@ export function SettingsApp() {
                 ? 'opacity-100 translate-y-0 scale-100'
                 : 'opacity-0 -translate-y-1.5 scale-95'
             } ${
-              isLight
-                ? 'bg-white/96 border-slate-900/10 shadow-[0_8px_24px_rgba(15,23,42,0.12)] text-slate-900'
-                : 'bg-[#141822]/96 border-white/12 shadow-[0_8px_28px_rgba(0,0,0,0.55)] text-zinc-100'
+              'bg-[var(--bg-elevated)] border-[var(--border-card)] shadow-[0_8px_24px_rgba(0,0,0,0.14)] text-[var(--text-primary)]'
             }`}
           >
             {inAppToast.kind === 'err' ? (
-              <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+              <AlertCircle className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
             ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
             )}
             <span className="text-xs font-medium leading-snug line-clamp-2 break-words">
               {inAppToast.message}
@@ -1194,13 +1163,15 @@ export function SettingsApp() {
           className="flex items-center gap-2.5 px-2 pt-0.5 pb-4"
         >
           <img
-            src={logo24}
-            srcSet={`${logo24} 1x, ${logo48} 2x, ${logo96} 3x`}
+            src={isLight ? logo24 : logo24Dark}
+            srcSet={`${isLight ? logo24 : logo24Dark} 1x, ${isLight ? logo48 : logo48Dark} 2x, ${
+              isLight ? logo96 : logo96Dark
+            } 3x`}
             alt="LiteKit"
             width={24}
             height={24}
             draggable={false}
-            className="w-6 h-6 shrink-0 block rounded-md"
+            className="w-6 h-6 shrink-0 block"
           />
           <span className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
             LiteKit
@@ -1208,18 +1179,14 @@ export function SettingsApp() {
         </div>
 
         <nav className="flex flex-col gap-1 flex-1">
-          {[
-            { id: 'toolbox', label: '工具箱', icon: LayoutGrid },
-            { id: 'models', label: '模型管理', icon: Cpu },
-            { id: 'settings', label: '设置', icon: Settings },
-          ].map((item) => {
+          {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => handleSwitchTab(item.id as NavTab)}
+                onClick={() => handleSwitchTab(item.id)}
                 className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] transition-all duration-150 cursor-pointer ${
                   active
                     ? 'app-nav-active text-[var(--text-primary)] font-semibold'
@@ -1227,15 +1194,19 @@ export function SettingsApp() {
                 }`}
               >
                 <span className="flex items-center gap-2.5">
-                  <Icon
-                    className={`w-4 h-4 shrink-0 transition-colors ${
-                      active
-                        ? isLight
-                          ? 'text-blue-600'
-                          : 'text-sky-400'
-                        : 'text-[var(--text-muted)]'
-                    }`}
-                  />
+                  {item.glyph ? (
+                    <span
+                      className={`nav-glyph ${item.glyph} w-4 h-4 transition-colors ${
+                        active ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                      }`}
+                    />
+                  ) : Icon ? (
+                    <Icon
+                      className={`w-4 h-4 shrink-0 transition-colors ${
+                        active ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                      }`}
+                    />
+                  ) : null}
                   {item.label}
                 </span>
               </button>
@@ -1246,11 +1217,7 @@ export function SettingsApp() {
         <div ref={modeMenuRef} className="relative mt-auto">
           {modeMenuOpen && (
             <div
-              className={`absolute bottom-full left-0 mb-2 w-[252px] rounded-2xl border p-1.5 z-40 transition-all ${
-                isLight
-                  ? 'bg-white border-slate-900/10 shadow-[0_12px_32px_rgba(15,23,42,0.14)]'
-                  : 'bg-[#141822] border-white/12 shadow-[0_14px_36px_rgba(0,0,0,0.65)]'
-              }`}
+              className="absolute bottom-full left-0 mb-2 w-[252px] rounded-2xl border p-1.5 z-40 bg-[var(--bg-elevated)] border-[var(--border-card)] shadow-[0_12px_32px_rgba(0,0,0,0.16)] transition-all"
             >
               <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
                 全局运行模式
@@ -1266,19 +1233,13 @@ export function SettingsApp() {
                       onClick={() => handleSelectRunMode(mode.id)}
                       className={`w-full px-2.5 py-2 rounded-xl text-left flex items-start gap-2.5 transition cursor-pointer ${
                         isActive
-                          ? isLight
-                            ? 'bg-blue-50/90 text-slate-900'
-                            : 'bg-sky-400/12 text-zinc-100'
+                          ? 'bg-[var(--ink-soft)] text-[var(--text-primary)]'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
                       }`}
                     >
                       <Icon
                         className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
-                          isActive
-                            ? isLight
-                              ? 'text-blue-600'
-                              : 'text-sky-400'
-                            : 'text-[var(--text-muted)]'
+                          isActive ? 'text-[var(--ink)]' : 'text-[var(--text-muted)]'
                         }`}
                       />
                       <div className="min-w-0 flex-1">
@@ -1288,23 +1249,11 @@ export function SettingsApp() {
                           </span>
                           <span className="shrink-0 flex items-center gap-1">
                             {mode.badge && (
-                              <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded-md font-medium ${
-                                  isLight
-                                    ? 'bg-amber-50 text-amber-600'
-                                    : 'bg-amber-500/15 text-amber-400'
-                                }`}
-                              >
+                              <span className="text-[10px] px-1.5 py-0.5 rounded-md font-medium bg-[var(--ink-soft)] text-[var(--text-secondary)]">
                                 {mode.badge}
                               </span>
                             )}
-                            {isActive && (
-                              <Check
-                                className={`w-3.5 h-3.5 ${
-                                  isLight ? 'text-blue-600' : 'text-sky-400'
-                                }`}
-                              />
-                            )}
+                            {isActive && <Check className="w-3.5 h-3.5 text-[var(--ink)]" />}
                           </span>
                         </div>
                         <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
@@ -1324,25 +1273,20 @@ export function SettingsApp() {
             title="点击切换运行模式"
             className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs border transition cursor-pointer ${
               modeMenuOpen
-                ? isLight
-                  ? 'bg-white border-blue-500/40 text-slate-900 shadow-xs'
-                  : 'bg-white/[0.08] border-sky-400/35 text-zinc-100'
-                : isLight
-                  ? 'bg-white/75 border-slate-900/[0.06] text-slate-600 hover:bg-white'
-                  : 'bg-white/[0.035] border-white/[0.07] text-zinc-300 hover:bg-white/[0.06]'
+                ? 'bg-[var(--bg-elevated)] border-[var(--ink-border)] text-[var(--text-primary)] shadow-xs'
+                : 'bg-[var(--bg-card)] border-[var(--border-card)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
             }`}
           >
             <span className="flex items-center gap-2 min-w-0">
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  !activeMode.ready
-                    ? 'bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.18)]'
-                    : isLight
-                      ? activeMode.dotLight
-                      : activeMode.dotDark
+              <ActiveModeIcon
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  activeMode.ready ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
                 }`}
               />
               <span className="truncate font-medium">{activeMode.label}</span>
+              {!activeMode.ready && (
+                <span className="w-1.5 h-1.5 rounded-full border border-[var(--text-muted)] shrink-0" />
+              )}
             </span>
             <ChevronsUpDown className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
           </button>
@@ -1361,13 +1305,9 @@ export function SettingsApp() {
                 type="button"
                 onClick={handleToggleSubtitle}
                 title="点击停止实时字幕"
-                className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-0.5 rounded-full cursor-pointer transition border ${
-                  isLight
-                    ? 'bg-emerald-50 border-emerald-200/80 text-emerald-700 hover:bg-emerald-100/80'
-                    : 'bg-emerald-500/15 border-emerald-400/25 text-emerald-300 hover:bg-emerald-500/25'
-                }`}
+                className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full cursor-pointer transition app-live-chip"
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="w-1.5 h-1.5 rounded-full app-live-dot animate-pulse" />
                 字幕运行中
               </button>
             )}
@@ -1377,13 +1317,9 @@ export function SettingsApp() {
                 type="button"
                 onClick={() => invoke('stop_screen_recording').catch(() => {})}
                 title="点击停止录屏"
-                className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-0.5 rounded-full cursor-pointer transition font-mono border ${
-                  isLight
-                    ? 'bg-rose-50 border-rose-200/80 text-rose-700 hover:bg-rose-100/80'
-                    : 'bg-rose-500/15 border-rose-400/25 text-rose-300 hover:bg-rose-500/25'
-                }`}
+                className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full cursor-pointer transition font-mono app-live-chip"
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                <span className="w-1.5 h-1.5 rounded-full app-live-dot animate-pulse" />
                 {formatTimer(recorderStatus.elapsed_sec)}
               </button>
             )}
@@ -1396,7 +1332,7 @@ export function SettingsApp() {
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition cursor-pointer"
               title="收起为悬浮迷你工具栏"
             >
-              <PanelTop className="w-3.5 h-3.5" />
+              <span className="nav-glyph nav-glyph--panel w-3.5 h-3.5" />
               <span>迷你栏</span>
             </button>
 
@@ -1436,7 +1372,7 @@ export function SettingsApp() {
             <button
               type="button"
               onClick={() => getCurrentWindow().close().catch(() => {})}
-              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-white hover:bg-rose-500/90 transition cursor-pointer"
+              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--ink-contrast)] hover:bg-[var(--ink)] transition cursor-pointer"
               title={settings.close_action === 'exit' ? '退出 LiteKit' : '最小化至系统托盘'}
             >
               <X className="w-3.5 h-3.5" />
@@ -1457,7 +1393,7 @@ export function SettingsApp() {
               <FlipFlow className="flex flex-wrap gap-3">
                   {modules.map((mod) => {
                     const meta = toolMeta(mod.id);
-                    const Icon = meta.icon;
+                    const tile = meta.tile;
                     const isSubCard = mod.id === 'realtime-subtitle';
                     const isRecCard = mod.id === 'lightweight-recorder';
                     const isDictCard = mod.id === 'dictionary';
@@ -1513,25 +1449,24 @@ export function SettingsApp() {
                         disabled={isSubCard && starting}
                         onClick={onLaunch}
                         className={`group text-left rounded-2xl p-3.5 flex flex-col justify-between gap-3 w-[232px] h-[120px] shrink-0 cursor-pointer app-card-interactive app-card-lift disabled:opacity-60 ${
-                          runningHere
-                            ? isSubCard
-                              ? '!border-emerald-500/50'
-                              : '!border-rose-500/50'
-                            : ''
+                          runningHere ? '!border-[var(--ink)]' : ''
                         }`}
                       >
                         <div className="w-full flex items-center justify-between gap-2">
-                          <div
-                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105 ${
-                              isLight ? meta.accentLight : meta.accentDark
-                            }`}
-                          >
-                            {isSubCard && starting ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                              <Icon className="w-4 h-4" />
-                            )}
-                          </div>
+                          {isSubCard && starting ? (
+                            <div className="w-9 h-9 rounded-[10px] bg-[var(--ink)] flex items-center justify-center shrink-0">
+                              <Loader2 className="w-4 h-4 animate-spin text-[var(--ink-contrast)]" />
+                            </div>
+                          ) : tile ? (
+                            <img
+                              src={isLight ? tile.light : tile.dark}
+                              alt=""
+                              draggable={false}
+                              className="tool-tile w-9 h-9 transition-transform duration-150 group-hover:scale-105"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-[10px] bg-[var(--ink-soft)] shrink-0" />
+                          )}
 
                           {hotkey && (
                             <kbd className="app-kbd shrink-0 text-[11px] font-mono px-1.5 py-0.5 rounded-md text-[var(--text-secondary)]">
@@ -1546,11 +1481,7 @@ export function SettingsApp() {
                               {mod.name}
                             </span>
                             {runningHere && (
-                              <span
-                                className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${
-                                  isSubCard ? 'text-emerald-500' : 'text-rose-500'
-                                }`}
-                              >
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0 text-[var(--text-primary)]">
                                 <Square className="w-2 h-2 fill-current" />
                                 {isSubCard ? '停止' : formatTimer(recorderStatus.elapsed_sec)}
                               </span>
@@ -1595,9 +1526,7 @@ export function SettingsApp() {
                     title: 'SenseVoice',
                     tags: ['中/英/日/韩/粤', '230 MB', 'CPU'],
                     icon: Zap,
-                    iconClass: isLight
-                      ? 'bg-cyan-500/12 text-cyan-600'
-                      : 'bg-cyan-500/15 text-cyan-400',
+                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
                     selectable: {
                       selected: settings.asr_engine === 'sense_voice',
                       onSelect: () => {
@@ -1621,9 +1550,7 @@ export function SettingsApp() {
                       'CUDA / CPU',
                     ],
                     icon: AudioLines,
-                    iconClass: isLight
-                      ? 'bg-emerald-500/10 text-emerald-600'
-                      : 'bg-emerald-500/15 text-emerald-400',
+                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
                     selectable: {
                       selected: settings.asr_engine === 'whisper_turbo',
                       onSelect: () => {
@@ -1662,13 +1589,7 @@ export function SettingsApp() {
                       settings.translator_engine === 'online_free' ? 'app-card-selected' : ''
                     }`}
                   >
-                    <div
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                        isLight
-                          ? 'bg-blue-500/12 text-blue-600'
-                          : 'bg-blue-500/15 text-blue-400'
-                      }`}
-                    >
+                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-[var(--ink)] text-[var(--ink-contrast)]">
                       <Globe className="w-4 h-4" />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -1679,11 +1600,7 @@ export function SettingsApp() {
                           </span>
                           {settings.translator_engine === 'online_free' && (
                             <span
-                              className={`text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 ${
-                                isLight
-                                  ? 'bg-blue-50 text-blue-600'
-                                  : 'bg-sky-400/15 text-sky-300'
-                              }`}
+                              className="text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 bg-[var(--ink-soft)] text-[var(--ink)]"
                             >
                               使用中
                             </span>
@@ -1738,13 +1655,7 @@ export function SettingsApp() {
                       settings.translator_engine === 'custom_api' ? 'app-card-selected' : ''
                     }`}
                   >
-                    <div
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                        isLight
-                          ? 'bg-amber-500/12 text-amber-600'
-                          : 'bg-amber-500/15 text-amber-400'
-                      }`}
-                    >
+                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-[var(--ink)] text-[var(--ink-contrast)]">
                       <Sparkles className="w-4 h-4" />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -1755,11 +1666,7 @@ export function SettingsApp() {
                           </span>
                           {settings.translator_engine === 'custom_api' && (
                             <span
-                              className={`text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 ${
-                                isLight
-                                  ? 'bg-blue-50 text-blue-600'
-                                  : 'bg-sky-400/15 text-sky-300'
-                              }`}
+                              className="text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 bg-[var(--ink-soft)] text-[var(--ink)]"
                             >
                               使用中
                             </span>
@@ -1796,9 +1703,7 @@ export function SettingsApp() {
                     title: 'Qwen2.5-1.5B',
                     tags: ['多语种离线', '1.06 GB', '本地模型'],
                     icon: Cpu,
-                    iconClass: isLight
-                      ? 'bg-indigo-500/10 text-indigo-600'
-                      : 'bg-indigo-500/15 text-indigo-400',
+                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
                     selectable: {
                       selected: settings.translator_engine === 'qwen25_local',
                       onSelect: () => {
@@ -1827,9 +1732,7 @@ export function SettingsApp() {
                     title: 'PP-OCRv4',
                     tags: ['中英文字', '硬字幕追踪', '15 MB'],
                     icon: ScanText,
-                    iconClass: isLight
-                      ? 'bg-violet-500/10 text-violet-600'
-                      : 'bg-violet-500/15 text-violet-400',
+                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
                   })}
                 </FlipFlow>
               </section>
@@ -1845,9 +1748,7 @@ export function SettingsApp() {
                     title: 'ECDICT 全量词库',
                     tags: ['77 万英汉词条', '音标考纲词态', '80 MB'],
                     icon: BookOpen,
-                    iconClass: isLight
-                      ? 'bg-teal-500/10 text-teal-600'
-                      : 'bg-teal-500/15 text-teal-400',
+                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
                   })}
                 </FlipFlow>
               </section>
@@ -1867,11 +1768,11 @@ export function SettingsApp() {
                     type="button"
                     onClick={() => persistSettings({ ...settings, theme: 'light' })}
                     className={`rounded-2xl p-3.5 text-left cursor-pointer app-card-interactive flex items-center justify-between gap-3 ${
-                      isLight ? '!border-blue-500/60 !bg-[var(--accent-soft)]' : ''
+                      isLight ? '!border-[var(--ink)] !bg-[var(--bg-card)]' : ''
                     }`}
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-white border border-slate-200 shadow-xs flex items-center justify-center text-amber-500">
+                      <div className="w-9 h-9 rounded-xl bg-white border border-[var(--border-card)] shadow-xs flex items-center justify-center text-[#141413]">
                         <Sun className="w-4 h-4" />
                       </div>
                       <div>
@@ -1881,18 +1782,18 @@ export function SettingsApp() {
                         <div className="text-xs text-[var(--text-muted)]">纯净白色主调</div>
                       </div>
                     </div>
-                    {isLight && <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />}
+                    {isLight && <CheckCircle2 className="w-4 h-4 text-[var(--ink)] shrink-0" />}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => persistSettings({ ...settings, theme: 'dark' })}
                     className={`rounded-2xl p-3.5 text-left cursor-pointer app-card-interactive flex items-center justify-between gap-3 ${
-                      !isLight ? '!border-blue-500/60 !bg-[var(--accent-soft)]' : ''
+                      !isLight ? '!border-[var(--ink)] !bg-[var(--bg-card)]' : ''
                     }`}
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-[#0b0c0f] border border-white/15 flex items-center justify-center text-indigo-400">
+                      <div className="w-9 h-9 rounded-xl bg-[#0b0c0f] border border-white/15 flex items-center justify-center text-[#f2f2ef]">
                         <Moon className="w-4 h-4" />
                       </div>
                       <div>
@@ -1902,7 +1803,7 @@ export function SettingsApp() {
                         <div className="text-xs text-[var(--text-muted)]">深邃黑色主调</div>
                       </div>
                     </div>
-                    {!isLight && <CheckCircle2 className="w-4 h-4 text-blue-500 shrink-0" />}
+                    {!isLight && <CheckCircle2 className="w-4 h-4 text-[var(--ink)] shrink-0" />}
                   </button>
                 </div>
               </section>
@@ -2136,7 +2037,7 @@ export function SettingsApp() {
                             overlay: { ...settings.overlay, font_size: Number(e.target.value) },
                           })
                         }
-                        className="w-full accent-blue-600 cursor-pointer"
+                        className="w-full accent-[var(--ink)] cursor-pointer"
                       />
                     </div>
 
@@ -2159,7 +2060,7 @@ export function SettingsApp() {
                             overlay: { ...settings.overlay, bg_opacity: Number(e.target.value) },
                           })
                         }
-                        className="w-full accent-blue-600 cursor-pointer"
+                        className="w-full accent-[var(--ink)] cursor-pointer"
                       />
                     </div>
                   </div>
@@ -2206,7 +2107,7 @@ export function SettingsApp() {
                   </div>
 
                   {/* 字幕外观即时预览 */}
-                  <div className="rounded-xl p-4 bg-gradient-to-br from-slate-800 to-zinc-900 border border-[var(--border-hairline)] flex items-center justify-center">
+                  <div className="rounded-xl p-4 bg-[#131312] border border-[var(--border-hairline)] flex items-center justify-center">
                     <div
                       className="w-full max-w-lg rounded-xl px-4 py-2.5 text-center"
                       style={{
@@ -2215,7 +2116,7 @@ export function SettingsApp() {
                     >
                       {settings.overlay.bilingual && (
                         <div
-                          className="text-zinc-300 subtitle-shadow"
+                          className="text-white/70 subtitle-shadow"
                           style={{
                             fontSize: `${Math.max(12, Math.round(settings.overlay.font_size * 0.72))}px`,
                           }}
@@ -2451,10 +2352,8 @@ export function SettingsApp() {
                           title={isRecording ? '按 Esc 取消录入' : '点击自定义快捷键'}
                           className={`shrink-0 min-w-[76px] px-2.5 py-1 rounded-lg font-mono text-xs text-center transition-all cursor-pointer ${
                             isRecording
-                              ? `border bg-[var(--accent-soft)] border-blue-500 ring-2 ring-blue-500/20 ${
-                                  isLight ? 'text-blue-600' : 'text-sky-300'
-                                }`
-                              : 'app-kbd text-[var(--text-primary)] hover:border-[var(--accent-border)]'
+                              ? 'border bg-[var(--ink-soft)] border-[var(--ink-border)] ring-2 ring-[var(--ink-soft)] text-[var(--ink)]'
+                              : 'app-kbd text-[var(--text-primary)] hover:border-[var(--ink-border)]'
                           }`}
                         >
                           {isRecording ? hotkeyPreview || '请按键…' : value}

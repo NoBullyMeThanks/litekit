@@ -85,7 +85,7 @@ export function ThemedSelect<T extends string | number>({
         type="button"
         onClick={() => setOpen((v) => !v)}
         className={`rounded-xl app-input px-3 py-1.5 text-xs cursor-pointer inline-flex items-center justify-between gap-2 text-left transition ${
-          open ? '!border-[var(--accent-border)] ring-2 ring-[var(--accent-soft)]' : ''
+          open ? '!border-[var(--ink-border)] ring-2 ring-[var(--ink-soft)]' : ''
         } ${className}`}
       >
         <span className="truncate text-[var(--text-primary)]">{selected?.label ?? ''}</span>
@@ -110,11 +110,7 @@ export function ThemedSelect<T extends string | number>({
               transform: pos.openUp ? 'translateY(-100%)' : undefined,
               zIndex: 9999,
             }}
-            className={`max-h-[240px] overflow-y-auto rounded-xl border p-1 select-none ${
-              isLight
-                ? 'bg-white border-slate-900/12 shadow-[0_12px_30px_rgba(15,23,42,0.14)] text-slate-900'
-                : 'bg-[#141822] border-white/14 shadow-[0_14px_34px_rgba(0,0,0,0.65)] text-zinc-100'
-            }`}
+            className="max-h-[240px] overflow-y-auto rounded-xl border p-1 select-none bg-[var(--bg-elevated)] border-[var(--border-card)] shadow-[0_12px_30px_rgba(0,0,0,0.16)] text-[var(--text-primary)]"
           >
             {options.map((opt) => {
               const isSelected = opt.value === value;
@@ -128,12 +124,8 @@ export function ThemedSelect<T extends string | number>({
                   }}
                   className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 text-left transition cursor-pointer ${
                     isSelected
-                      ? isLight
-                        ? 'bg-blue-50 text-blue-600 font-medium'
-                        : 'bg-sky-400/15 text-sky-300 font-medium'
-                      : isLight
-                        ? 'text-slate-700 hover:bg-slate-900/[0.05]'
-                        : 'text-zinc-200 hover:bg-white/[0.07]'
+                      ? 'bg-[var(--ink-soft)] text-[var(--ink)] font-medium'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <span className="truncate">{opt.label}</span>

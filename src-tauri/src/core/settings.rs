@@ -124,7 +124,7 @@ pub enum ThemeMode {
 
 impl Default for ThemeMode {
     fn default() -> Self {
-        Self::Dark
+        Self::Light
     }
 }
 
@@ -278,6 +278,9 @@ pub struct AppSettings {
     /// 标记是否已把旧版 Alt+S/A/V/D/N 默认快捷键迁移为 Alt+1~5（仅首次升级触发一次）
     #[serde(default)]
     pub hotkeys_migrated_v5: bool,
+    /// 标记是否已把旧版深色界面迁移到黑白浅色主题（仅首次升级触发一次，之后完全尊重用户手动切换）
+    #[serde(default)]
+    pub mono_theme_migrated_v6: bool,
 }
 
 fn default_source_lang() -> String {
@@ -287,7 +290,7 @@ fn default_source_lang() -> String {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::Light,
             auto_start: false,
             close_action: CloseAction::MinimizeToTray,
             asr_engine: LocalAsrKind::SenseVoice,
@@ -305,6 +308,7 @@ impl Default for AppSettings {
             lightweight_migrated_v3: true,
             custom_api_cleared_v4: true,
             hotkeys_migrated_v5: true,
+            mono_theme_migrated_v6: true,
         }
     }
 }
@@ -510,6 +514,12 @@ pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
                     }
                 }
                 s.hotkeys_migrated_v5 = true;
+                dirty = true;
+            }
+            // 2.0 黑白视觉改版：老用户首次升级时切到浅色主题，之后完全尊重手动切换
+            if !s.mono_theme_migrated_v6 {
+                s.theme = ThemeMode::Light;
+                s.mono_theme_migrated_v6 = true;
                 dirty = true;
             }
             if dirty {

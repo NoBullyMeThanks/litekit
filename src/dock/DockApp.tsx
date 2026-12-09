@@ -33,7 +33,7 @@ function getInitialThemeFromUrl(): ThemeMode {
       return t;
     }
   } catch {}
-  return 'dark';
+  return 'light';
 }
 
 function surfaceRadiusForEdge(edge: DockEdge): string {
@@ -139,13 +139,11 @@ export function DockApp() {
     await invoke('save_settings', { newSettings: next }).catch(() => {});
   };
 
-  const btnBase = isLight
-    ? 'text-slate-700 hover:bg-slate-900/[0.07] hover:text-slate-950'
-    : 'text-zinc-300 hover:bg-white/[0.09] hover:text-white';
+  const btnBase =
+    'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]';
 
-  const iconBtnBase = isLight
-    ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-900/[0.07]'
-    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.09]';
+  const iconBtnBase =
+    'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]';
 
   const toolBtnLayout = isVertical
     ? 'w-full px-1 py-1 rounded-xl text-[11px] leading-none font-medium flex flex-col items-center justify-center gap-0.5 whitespace-nowrap transition cursor-pointer'
@@ -180,8 +178,8 @@ export function DockApp() {
           <div
             className={`${edgeHandlePillClass} border transition-colors ${
               isLight
-                ? 'bg-slate-900/55 border-white/70 shadow-sm'
-                : 'bg-sky-300/75 border-slate-950/60 shadow-sm'
+                ? 'bg-[#141413]/55 border-white/70 shadow-sm'
+                : 'bg-[#f2f2ef]/70 border-black/50 shadow-sm'
             }`}
           />
         </div>
@@ -197,20 +195,14 @@ export function DockApp() {
             ? 'px-1.5 py-2.5 flex flex-col items-center justify-between gap-1'
             : 'px-2.5 flex flex-row items-center justify-between gap-1'
         } ${
-          isLight
-            ? 'bg-white/95 border-slate-900/12 text-slate-900'
-            : 'bg-[#101217]/95 border-white/14 text-zinc-100'
+          'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]'
         } ${isRetracted ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
       >
         {/* 拖拽把手 */}
         {isVertical ? (
-          <GripHorizontal
-            className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-400' : 'text-zinc-500'}`}
-          />
+          <GripHorizontal className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
         ) : (
-          <GripVertical
-            className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-400' : 'text-zinc-500'}`}
-          />
+          <GripVertical className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
         )}
 
         {/* 工具快捷入口 */}
@@ -228,18 +220,16 @@ export function DockApp() {
             title={`实时字幕 (${settings?.hotkeys.toggle_subtitle || 'Alt+1'})`}
             className={`${toolBtnLayout} disabled:opacity-60 ${
               subStatus.running
-                ? isLight
-                  ? 'bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/22'
-                  : 'bg-emerald-500/18 text-emerald-300 hover:bg-emerald-500/28'
+                ? 'bg-[var(--ink)] text-[var(--ink-contrast)] hover:bg-[var(--ink)]'
                 : btnBase
             }`}
           >
             {startingSub ? (
-              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-blue-500" />
+              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
             ) : (
               <AudioLines
                 className={`w-3.5 h-3.5 shrink-0 ${
-                  subStatus.running ? 'text-emerald-500' : 'text-blue-500'
+                  subStatus.running ? 'text-[var(--ink-contrast)]' : 'text-[var(--text-primary)]'
                 }`}
               />
             )}
@@ -256,7 +246,7 @@ export function DockApp() {
             title={`截图与识字 (${settings?.hotkeys.screenshot || 'Alt+2'})`}
             className={`${toolBtnLayout} ${btnBase}`}
           >
-            <Camera className="w-3.5 h-3.5 shrink-0 text-violet-500" />
+            <Camera className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
             <span>截图</span>
           </button>
 
@@ -270,7 +260,7 @@ export function DockApp() {
             title={`轻量词典 (${settings?.hotkeys.dictionary || 'Alt+3'})`}
             className={`${toolBtnLayout} ${btnBase}`}
           >
-            <BookOpen className="w-3.5 h-3.5 shrink-0 text-teal-500" />
+            <BookOpen className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
             <span>词典</span>
           </button>
 
@@ -284,9 +274,7 @@ export function DockApp() {
             title={settings?.hotkeys.note ? `桌面便签 (${settings.hotkeys.note})` : '桌面便签'}
             className={`${toolBtnLayout} ${btnBase}`}
           >
-            <StickyNote
-              className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}
-            />
+            <StickyNote className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
             <span>便签</span>
           </button>
 
@@ -300,15 +288,15 @@ export function DockApp() {
             title={`轻量录屏 (${settings?.hotkeys.recorder || 'Alt+5'})`}
             className={`${toolBtnLayout} ${
               isRecording
-                ? isLight
-                  ? 'bg-rose-500/15 text-rose-700 hover:bg-rose-500/22'
-                  : 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+                ? 'bg-[var(--ink)] text-[var(--ink-contrast)] hover:bg-[var(--ink)]'
                 : btnBase
             }`}
           >
             <Video
               className={`w-3.5 h-3.5 shrink-0 ${
-                isRecording ? 'text-rose-500 animate-pulse' : 'text-rose-500'
+                isRecording
+                  ? 'text-[var(--ink-contrast)] animate-pulse'
+                  : 'text-[var(--text-primary)]'
               }`}
             />
             <span>{isRecording ? '停止' : '录屏'}</span>
@@ -319,7 +307,7 @@ export function DockApp() {
         <div
           className={`shrink-0 ${
             isVertical ? 'h-px w-6' : 'w-px h-4'
-          } ${isLight ? 'bg-slate-900/10' : 'bg-white/12'}`}
+          } bg-[var(--border-hairline)]`}
         />
 
         {/* 窗口控制区 */}

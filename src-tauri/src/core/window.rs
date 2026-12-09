@@ -552,9 +552,9 @@ pub fn apply_dwm_theme(_win: &WebviewWindow, _is_light: bool) {}
 
 pub fn theme_background_color(is_light: bool) -> Color {
     if is_light {
-        Color(250, 251, 253, 255) // #fafbfd
+        Color(250, 250, 249, 255) // #fafaf9
     } else {
-        Color(11, 13, 19, 255) // #0b0d13
+        Color(10, 10, 9, 255) // #0a0a09
     }
 }
 

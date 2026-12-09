@@ -5,15 +5,15 @@
   overflow: hidden;
   color: var(--text-primary);
   font-size: 13px;
-  --transfer-primary-bg: var(--accent);
-  --transfer-primary-text: #082136;
-  --transfer-error-text: #fda4af;
-  --transfer-error-bg: rgb(244 63 94 / 10%);
+  --transfer-primary-bg: var(--ink);
+  --transfer-primary-text: var(--ink-contrast);
+  --transfer-error-text: var(--text-primary);
+  --transfer-error-bg: var(--bg-subtle);
 }
 
 .transfer-shell[data-theme="light"] {
-  --transfer-primary-text: #fff;
-  --transfer-error-text: #9f1239;
+  --transfer-primary-text: var(--ink-contrast);
+  --transfer-error-text: var(--text-primary);
 }
 
 .transfer-titlebar {
@@ -48,7 +48,7 @@
 }
 
 .transfer-window-control:hover { background: var(--bg-subtle); color: var(--text-primary); }
-.transfer-window-close:hover { background: rgb(244 63 94 / 90%); color: #fff; }
+.transfer-window-close:hover { background: var(--ink); color: var(--ink-contrast); }
 
 .transfer-content {
   flex: 1;
@@ -114,7 +114,7 @@
 
 .transfer-icon { width: 30px; padding: 0; }
 .transfer-primary { background: var(--transfer-primary-bg); color: var(--transfer-primary-text); }
-.transfer-primary:hover:not(:disabled) { filter: brightness(1.1); }
+.transfer-primary:hover:not(:disabled) { opacity: .88; }
 .transfer-button:disabled, .transfer-icon:disabled { opacity: .48; cursor: default; }
 .transfer-shell button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
@@ -165,8 +165,8 @@
   width: 128px;
   max-width: 100%;
   aspect-ratio: 1;
-  background: #fff;
-  color: #64748b;
+  background: #ffffff;
+  color: #6b6b66;
   border: 1px solid var(--border-card);
   border-radius: 12px;
   overflow: hidden;
