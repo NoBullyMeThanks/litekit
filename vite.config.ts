@@ -44,6 +44,7 @@ export default defineConfig({
         dock: resolve(__dirname, 'dock.html'),
         toast: resolve(__dirname, 'toast.html'),
         note: resolve(__dirname, 'note.html'),
+        transfer: resolve(__dirname, 'transfer.html'),
       },
     },
   },

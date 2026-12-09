@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafbfd">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0d13">
+  <title>LiteKit 文件互传</title>
+  <link rel="stylesheet" href="/mobile.css">
+  <script defer src="/mobile.js"></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <span class="brand">LiteKit</span>
+      <h1>文件互传</h1>
+    </header>
+    <section class="panel connection" aria-label="连接状态">
+      <p id="status" role="status">正在连接电脑…</p>
+      <output id="pair-code" aria-label="配对码" hidden></output>
+    </section>
+    <section id="workspace" hidden>
+      <section class="panel">
+        <div class="panel-heading">
+          <span class="symbol" aria-hidden="true">↑</span>
+          <h2>上传到电脑</h2>
+        </div>
+        <div class="upload-picker">
+          <label class="action" for="upload">选择文件</label>
+          <input id="upload" type="file" multiple>
+          <p>从「文件」选择已导出的照片或视频原件。</p>
+        </div>
+        <ul id="uploads"></ul>
+      </section>
+      <section class="panel">
+        <div class="panel-heading">
+          <span class="symbol" aria-hidden="true">↓</span>
+          <h2>从电脑下载</h2>
+        </div>
+        <p id="downloads-empty" class="empty">电脑分享的文件会显示在这里。</p>
+        <ul id="downloads"></ul>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

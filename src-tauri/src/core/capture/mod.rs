@@ -762,6 +762,20 @@ impl Drop for PickerOpenGuard {
 /// 绑定父窗口句柄避免被主窗遮挡，并防止重复连点弹出多个模态框。
 #[cfg(windows)]
 pub fn pick_folder_dialog(title: &str, owner_hwnd: Option<isize>) -> Result<Option<String>, String> {
+    pick_filesystem_dialog(title, owner_hwnd, true).map(|paths| paths.into_iter().next())
+}
+
+#[cfg(windows)]
+pub fn pick_files_dialog(owner_hwnd: Option<isize>) -> Result<Vec<String>, String> {
+    pick_filesystem_dialog("选择要发送的文件", owner_hwnd, false)
+}
+
+#[cfg(windows)]
+fn pick_filesystem_dialog(
+    title: &str,
+    owner_hwnd: Option<isize>,
+    folder: bool,
+) -> Result<Vec<String>, String> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
@@ -769,28 +783,30 @@ pub fn pick_folder_dialog(title: &str, owner_hwnd: Option<isize>) -> Result<Opti
         COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::UI::Shell::{
-        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
+        SIGDN_FILESYSPATH,
     };
 
     if PICKER_OPEN
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let _picker_guard = PickerOpenGuard;
 
     unsafe {
         let com_inited = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-        let res = (|| -> Result<Option<String>, String> {
+        let res = (|| -> Result<Vec<String>, String> {
             let dialog: IFileOpenDialog =
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
                     .map_err(|e| format!("打开目录选择器失败: {e}"))?;
             let opts = dialog
                 .GetOptions()
                 .map_err(|e| format!("读取目录选择器选项失败: {e}"))?;
+            let mode = if folder { FOS_PICKFOLDERS } else { FOS_ALLOWMULTISELECT };
             dialog
-                .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+                .SetOptions(opts | mode | FOS_FORCEFILESYSTEM)
                 .map_err(|e| format!("设置目录选择器选项失败: {e}"))?;
             if !title.is_empty() {
                 let title_h = HSTRING::from(title);
@@ -801,19 +817,20 @@ pub fn pick_folder_dialog(title: &str, owner_hwnd: Option<isize>) -> Result<Opti
                 .map(|raw| HWND(raw as *mut core::ffi::c_void));
             match dialog.Show(owner) {
                 Ok(()) => {
-                    let item = dialog
-                        .GetResult()
-                        .map_err(|e| format!("读取所选目录失败: {e}"))?;
-                    let pwstr = item
-                        .GetDisplayName(SIGDN_FILESYSPATH)
-                        .map_err(|e| format!("解析所选目录路径失败: {e}"))?;
-                    let path_str = pwstr
-                        .to_string()
-                        .map_err(|e| format!("转换目录路径失败: {e}"))?;
-                    CoTaskMemFree(Some(pwstr.0 as *const _));
-                    Ok(Some(path_str))
+                    let items = dialog.GetResults().map_err(|e| format!("读取所选路径失败：{e}"))?;
+                    let count = items.GetCount().map_err(|e| format!("读取所选项目数量失败：{e}"))?;
+                    let mut paths = Vec::with_capacity(count as usize);
+                    for index in 0..count {
+                        let item = items.GetItemAt(index).map_err(|e| format!("读取所选项目失败：{e}"))?;
+                        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH)
+                            .map_err(|e| format!("解析所选路径失败：{e}"))?;
+                        let path = pwstr.to_string();
+                        CoTaskMemFree(Some(pwstr.0 as *const _));
+                        paths.push(path.map_err(|e| format!("转换路径失败：{e}"))?);
+                    }
+                    Ok(paths)
                 }
-                Err(_) => Ok(None), // 用户取消选择
+                Err(_) => Ok(Vec::new()), // 用户取消选择
             }
         })();
         if com_inited {
@@ -826,6 +843,11 @@ pub fn pick_folder_dialog(title: &str, owner_hwnd: Option<isize>) -> Result<Opti
 #[cfg(not(windows))]
 pub fn pick_folder_dialog(_title: &str, _owner_hwnd: Option<isize>) -> Result<Option<String>, String> {
     Ok(None)
+}
+
+#[cfg(not(windows))]
+pub fn pick_files_dialog(_owner_hwnd: Option<isize>) -> Result<Vec<String>, String> {
+    Err("当前平台暂不支持文件选择对话框".into())
 }
 
 #[cfg(test)]

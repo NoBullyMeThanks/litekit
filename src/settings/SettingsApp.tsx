@@ -9,6 +9,7 @@ import {
   AlertCircle,
   AudioLines,
   BookOpen,
+  Cable,
   Camera,
   Check,
   CheckCircle2,
@@ -148,6 +149,13 @@ function isModifierKey(key: string): boolean {
 
 function toolMeta(id: string) {
   switch (id) {
+    case 'file-transfer':
+      return {
+        icon: Cable,
+        accentLight: 'bg-teal-50 text-teal-700 ring-1 ring-inset ring-teal-600/15',
+        accentDark: 'bg-teal-400/14 text-teal-300 ring-1 ring-inset ring-teal-400/25',
+        tagline: '手机扫码，双向传输原文件',
+      };
     case 'realtime-subtitle':
       return {
         icon: AudioLines,
@@ -1493,6 +1501,8 @@ export function SettingsApp() {
                         );
                       } else if (isNoteCard) {
                         invoke('note_create').catch((err) => showToast('err', String(err)));
+                      } else if (mod.id === 'file-transfer') {
+                        invoke('open_transfer_window').catch((err) => showToast('err', String(err)));
                       }
                     };
 

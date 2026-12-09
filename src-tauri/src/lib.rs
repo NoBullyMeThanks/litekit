@@ -72,8 +72,15 @@ use crate::modules::subtitle::commands::{
     toggle_subtitle_internal,
 };
 use crate::modules::subtitle::pipeline::{SubtitleLine, SubtitlePipelineHandle};
+use crate::modules::transfer::commands::{
+    open_transfer_window, transfer_adapters, transfer_add_files, transfer_cancel,
+    transfer_choose_files, transfer_open_directory, transfer_pair, transfer_qr,
+    transfer_refresh_code, transfer_set_directory, transfer_start, transfer_status,
+    transfer_stop, TransferManager,
+};
 
 pub struct AppState {
+    pub transfer: TransferManager,
     pub settings: Mutex<AppSettings>,
     pub pipeline: Mutex<Option<SubtitlePipelineHandle>>,
     pub history: Arc<Mutex<Vec<SubtitleLine>>>,
@@ -253,6 +260,7 @@ fn graceful_shutdown(app_handle: &tauri::AppHandle) {
     let _ = app_handle.remove_tray_by_id("litekit-tray");
     stop_activation_listener();
     stop_dock_controller();
+    state.transfer.close();
     flush_window_state(app_handle);
 
     let pipeline = tauri::async_runtime::block_on(async { state.pipeline.lock().await.take() });
@@ -305,6 +313,7 @@ pub fn run() {
             let initial_settings = loaded_settings.clone();
 
             app.manage(AppState {
+                transfer: TransferManager::default(),
                 settings: Mutex::new(loaded_settings),
                 pipeline: Mutex::new(None),
                 history: Arc::new(Mutex::new(Vec::new())),
@@ -450,6 +459,19 @@ pub fn run() {
             note_read_clipboard_text,
             note_open_link,
             note_from_screenshot,
+            open_transfer_window,
+            transfer_adapters,
+            transfer_status,
+            transfer_start,
+            transfer_stop,
+            transfer_refresh_code,
+            transfer_pair,
+            transfer_qr,
+            transfer_add_files,
+            transfer_choose_files,
+            transfer_cancel,
+            transfer_set_directory,
+            transfer_open_directory,
         ])
         .build(tauri::generate_context!())
         .expect("构建 LiteKit Tauri 应用失败");

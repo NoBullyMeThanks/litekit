@@ -8,6 +8,7 @@ src-tauri/gen/schemas/
 models/
 recordings/
 screenshots/
+transfers/
 
 # Environment & signing secrets
 .env

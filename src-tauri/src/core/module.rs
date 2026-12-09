@@ -18,7 +18,7 @@ pub struct ToolDescriptor {
     pub shared_engines: Vec<String>,
 }
 
-/// 工具箱展示顺序即快捷键 Alt+1~5 的顺序：字幕、截图、词典、便签、录屏。
+/// 有默认快捷键的工具按 Alt+1~5 展示，其后是文件互传。
 pub fn builtin_toolbox_descriptors() -> Vec<ToolDescriptor> {
     vec![
         ToolDescriptor {
@@ -62,6 +62,15 @@ pub fn builtin_toolbox_descriptors() -> Vec<ToolDescriptor> {
             name: "轻量录屏".into(),
             description: "区域录屏导出 MP4 / GIF".into(),
             default_hotkey: Some("Alt+5".into()),
+            phase: "已就绪".into(),
+            availability: ModuleAvailability::Active,
+            shared_engines: vec![],
+        },
+        ToolDescriptor {
+            id: "file-transfer".into(),
+            name: "文件互传".into(),
+            description: "iPhone、iPad 与 Windows 原文件互传".into(),
+            default_hotkey: None,
             phase: "已就绪".into(),
             availability: ModuleAvailability::Active,
             shared_engines: vec![],
