@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
+
+/** 选区页脚本开始执行的时刻（用于把「页面启动」与「拉图解码」拆开计时） */
+const pageLoadedAt = Date.now();
 import {
   ArrowUpRight,
   Check,
@@ -225,6 +228,8 @@ export function SelectorApp() {
   const initialActive = params.get('active') === '1';
   const rawMode = params.get('mode');
   const selectorMode: 'screenshot' | 'record' = rawMode === 'record' ? 'record' : 'screenshot';
+  // 触发时刻（epoch ms，由 Rust 侧透传），用于首帧耗时打点
+  const triggerAt = Number(params.get('t') ?? '0');
   const enableWindowDetect = true;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -387,6 +392,7 @@ export function SelectorApp() {
     }).then((fn) => unlisteners.push(fn));
 
     (async () => {
+      const loadStarted = performance.now();
       try {
         const [meta, bytes] = await Promise.all([
           invoke<CapturedScreenMeta>('get_capture_meta', { monitorIdx }),
@@ -418,6 +424,14 @@ export function SelectorApp() {
         }
 
         setReady(true);
+        if (triggerAt > 0) {
+          void invoke('report_selector_ready', {
+            monitorIdx,
+            sinceTriggerMs: Math.max(0, Date.now() - triggerAt),
+            pageMs: Math.max(0, pageLoadedAt - triggerAt),
+            bitmapMs: Math.round(performance.now() - loadStarted),
+          }).catch(() => {});
+        }
       } catch {
         invoke('cancel_screenshot').catch(() => {});
       }

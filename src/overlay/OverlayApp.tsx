@@ -335,7 +335,7 @@ export function OverlayApp() {
 
             <button
               onClick={() => invoke('set_click_through', { enabled: !clickThrough })}
-              className="p-1 rounded-md hover:bg-white/10 text-amber-300 cursor-pointer"
+              className="p-1 rounded-md hover:bg-white/10 text-zinc-300 cursor-pointer"
               title="锁定鼠标穿透 (Alt+L 解锁)"
             >
               {clickThrough ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
@@ -344,7 +344,7 @@ export function OverlayApp() {
             <button
               onClick={() => invoke('stop_subtitle')}
               className="p-1 rounded-md hover:bg-red-500/20 text-red-500 cursor-pointer"
-              title="停止实时字幕 (Alt+S)"
+              title="停止实时字幕 (Alt+1)"
             >
               <Square className="w-3 h-3 fill-current" />
             </button>

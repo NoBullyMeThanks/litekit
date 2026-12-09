@@ -132,7 +132,7 @@ export function RecorderBarApp() {
               <button
                 onClick={() => invoke('stop_screen_recording').catch(() => {})}
                 className="px-2.5 py-1 rounded-full bg-rose-500 hover:bg-rose-400 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition"
-                title="停止并保存 (Alt+V)"
+                title="停止并保存 (Alt+5)"
               >
                 <Square className="w-3 h-3 fill-current" />
                 停止

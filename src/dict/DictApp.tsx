@@ -35,6 +35,7 @@ function getInitialThemeFromUrl(): ThemeMode {
 
 export function DictApp() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialThemeFromUrl);
+  const [dictHotkey, setDictHotkey] = useState('Alt+3');
   const [input, setInput] = useState('');
   const [result, setResult] = useState<DictLookupResult | null>(null);
   const [suggestions, setSuggestions] = useState<DictSuggestion[]>([]);
@@ -123,7 +124,9 @@ export function DictApp() {
     let active = true;
     invoke<AppSettings>('get_settings')
       .then((s) => {
-        if (active) setTheme(s.theme ?? 'dark');
+        if (!active) return;
+        setTheme(s.theme ?? 'dark');
+        if (s.hotkeys?.dictionary) setDictHotkey(s.hotkeys.dictionary);
       })
       .catch(() => {});
     invoke<boolean>('get_dict_pinned')
@@ -159,7 +162,9 @@ export function DictApp() {
         window.setTimeout(() => inputRef.current?.focus(), 30);
       }),
       listen<AppSettings>('settings:updated', (e) => {
-        if (active) setTheme(e.payload.theme ?? 'dark');
+        if (!active) return;
+        setTheme(e.payload.theme ?? 'dark');
+        if (e.payload.hotkeys?.dictionary) setDictHotkey(e.payload.hotkeys.dictionary);
       }),
     ])
       .then((fns) => {
@@ -197,9 +202,19 @@ export function DictApp() {
       if (pinnedRef.current) return;
       if (blurTimer) window.clearTimeout(blurTimer);
       blurTimer = window.setTimeout(() => {
-        if (!document.hasFocus() && !pinnedRef.current) {
-          invoke('close_dict_window_cmd').catch(() => {});
-        }
+        if (document.hasFocus() || pinnedRef.current) return;
+        // 焦点切到便签/主界面/迷你栏等 LiteKit 自己的窗口时保持词典打开，
+        // 只有真正切到其它软件才按「未置顶失焦自动隐藏」关闭。
+        invoke<boolean>('litekit_window_focused')
+          .then((litekitFocused) => {
+            if (litekitFocused || pinnedRef.current || document.hasFocus()) return;
+            invoke('close_dict_window_cmd').catch(() => {});
+          })
+          .catch(() => {
+            if (!document.hasFocus() && !pinnedRef.current) {
+              invoke('close_dict_window_cmd').catch(() => {});
+            }
+          });
       }, 160);
     };
     const onFocus = () => {
@@ -455,7 +470,7 @@ export function DictApp() {
               ) : (
                 <div className="py-12 text-center space-y-1.5">
                   <div className="text-xs text-[var(--text-secondary)]">
-                    选中任意软件中的单词按 <kbd className="app-kbd px-1.5 py-0.5 rounded font-mono text-[11px]">Alt+D</kbd> 即可划词查词
+                    选中任意软件中的单词按 <kbd className="app-kbd px-1.5 py-0.5 rounded font-mono text-[11px]">{dictHotkey}</kbd> 即可划词查词
                   </div>
                   <div className="text-[11px] text-[var(--text-muted)]">
                     支持英汉/汉英查词、音标发音，长句自动切换为整句翻译

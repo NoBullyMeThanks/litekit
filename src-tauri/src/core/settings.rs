@@ -86,25 +86,25 @@ pub struct HotkeyConfig {
 }
 
 fn default_screenshot_hotkey() -> String {
-    "Alt+A".into()
+    "Alt+2".into()
 }
 
 fn default_recorder_hotkey() -> String {
-    "Alt+V".into()
+    "Alt+5".into()
 }
 
 fn default_dictionary_hotkey() -> String {
-    "Alt+D".into()
+    "Alt+3".into()
 }
 
 fn default_note_hotkey() -> String {
-    "Alt+N".into()
+    "Alt+4".into()
 }
 
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
-            toggle_subtitle: "Alt+S".into(),
+            toggle_subtitle: "Alt+1".into(),
             toggle_click_through: "Alt+L".into(),
             screenshot: default_screenshot_hotkey(),
             recorder: default_recorder_hotkey(),
@@ -275,6 +275,9 @@ pub struct AppSettings {
     /// 标记是否已清理旧版预填的自定义 AI 接口默认值（仅首次升级触发一次）
     #[serde(default)]
     pub custom_api_cleared_v4: bool,
+    /// 标记是否已把旧版 Alt+S/A/V/D/N 默认快捷键迁移为 Alt+1~5（仅首次升级触发一次）
+    #[serde(default)]
+    pub hotkeys_migrated_v5: bool,
 }
 
 fn default_source_lang() -> String {
@@ -301,6 +304,7 @@ impl Default for AppSettings {
             recorder: RecorderSettingsConfig::default(),
             lightweight_migrated_v3: true,
             custom_api_cleared_v4: true,
+            hotkeys_migrated_v5: true,
         }
     }
 }
@@ -467,7 +471,7 @@ pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
                 }
             };
             let mut dirty = false;
-            // Alt+R 与 NVIDIA / AMD 显卡性能统计热键冲突，自动迁移至 Alt+V
+            // Alt+R 与 NVIDIA / AMD 显卡性能统计热键冲突，自动迁移至新的默认录屏快捷键
             if s.hotkeys.recorder.eq_ignore_ascii_case("Alt+R") {
                 s.hotkeys.recorder = default_recorder_hotkey();
                 dirty = true;
@@ -489,6 +493,23 @@ pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
                     s.custom_api = CustomApiConfig::default();
                 }
                 s.custom_api_cleared_v4 = true;
+                dirty = true;
+            }
+            // 工具箱顺序调整为 Alt+1~5：仅当用户仍保持旧默认快捷键时自动迁移，已自定义的保持不动
+            if !s.hotkeys_migrated_v5 {
+                let legacy = [
+                    (&mut s.hotkeys.toggle_subtitle, "Alt+S", "Alt+1"),
+                    (&mut s.hotkeys.screenshot, "Alt+A", "Alt+2"),
+                    (&mut s.hotkeys.dictionary, "Alt+D", "Alt+3"),
+                    (&mut s.hotkeys.note, "Alt+N", "Alt+4"),
+                    (&mut s.hotkeys.recorder, "Alt+V", "Alt+5"),
+                ];
+                for (slot, old, new) in legacy {
+                    if slot.eq_ignore_ascii_case(old) {
+                        *slot = new.into();
+                    }
+                }
+                s.hotkeys_migrated_v5 = true;
                 dirty = true;
             }
             if dirty {

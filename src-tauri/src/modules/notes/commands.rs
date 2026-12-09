@@ -4,14 +4,14 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalSize, State, WebviewWindow};
 
 use crate::core::capture::get_cursor_pos;
 use crate::core::window::{open_note_window, NOTE_PREFIX};
 use crate::modules::screenshot::commands::{cancel_screenshot, screenshot_png};
 use crate::AppState;
 
-use super::storage::{self, NoteBounds, NoteImage, NoteRecord, NoteSummary};
+use super::storage::{self, NoteBounds, NoteImage, NoteRecord};
 
 async fn with_notes<T: Send + 'static>(
     app: &AppHandle,
@@ -30,6 +30,18 @@ async fn with_notes<T: Send + 'static>(
 fn note_id(window: &WebviewWindow) -> Result<i64, String> {
     window.label().strip_prefix(NOTE_PREFIX).and_then(|id| id.parse().ok())
         .ok_or_else(|| "当前窗口不是便签窗口".into())
+}
+
+fn current_bounds(window: &WebviewWindow) -> Option<NoteBounds> {
+    match (window.outer_position(), window.inner_size()) {
+        (Ok(position), Ok(size)) => Some(NoteBounds {
+            x: position.x,
+            y: position.y,
+            width: size.width,
+            height: size.height,
+        }),
+        _ => None,
+    }
 }
 
 async fn show_note(app: &AppHandle, note: NoteRecord, cursor: Option<(i32, i32)>) -> Result<(), String> {
@@ -62,11 +74,6 @@ pub async fn note_get(app: AppHandle, window: WebviewWindow) -> Result<NoteRecor
 }
 
 #[tauri::command]
-pub async fn note_list(app: AppHandle, query: String, deleted: bool) -> Result<Vec<NoteSummary>, String> {
-    with_notes(&app, move |connection| storage::list(connection, &query, deleted)).await
-}
-
-#[tauri::command]
 pub async fn note_save(
     app: AppHandle,
     window: WebviewWindow,
@@ -75,20 +82,86 @@ pub async fn note_save(
     opacity: u8,
 ) -> Result<(), String> {
     let id = note_id(&window)?;
-    let bounds = match (window.outer_position(), window.inner_size()) {
-        (Ok(position), Ok(size)) => Some(NoteBounds {
-            x: position.x,
-            y: position.y,
-            width: size.width,
-            height: size.height,
-        }),
-        _ => None,
-    };
+    let bounds = current_bounds(&window);
     with_notes(&app, move |connection| {
         storage::save(connection, id, &document, pinned, opacity, bounds)
     }).await?;
     let _ = app.emit("notes:changed", ());
     Ok(())
+}
+
+/// 拖动 / 缩放 / 置顶 / 调透明度时只保存窗口偏好，不触发正文保存与「保存中」状态。
+#[tauri::command]
+pub async fn note_save_prefs(
+    app: AppHandle,
+    window: WebviewWindow,
+    pinned: bool,
+    opacity: u8,
+    save_bounds: bool,
+) -> Result<(), String> {
+    let id = note_id(&window)?;
+    let bounds = if save_bounds { current_bounds(&window) } else { None };
+    with_notes(&app, move |connection| {
+        storage::save_prefs(connection, id, pinned, opacity, bounds)
+    }).await
+}
+
+/// 右键菜单超出便签纸张时临时扩出透明画布；返回扩展后的逻辑视口尺寸（CSS 像素）。
+#[tauri::command]
+pub fn note_menu_expand(
+    window: WebviewWindow,
+    extra_width: f64,
+    extra_height: f64,
+) -> Result<(f64, f64), String> {
+    let scale = window
+        .scale_factor()
+        .map_err(|error| format!("读取窗口缩放失败：{error}"))?
+        .max(0.5);
+    let size = window
+        .inner_size()
+        .map_err(|error| format!("读取便签窗口尺寸失败：{error}"))?;
+    let position = window
+        .outer_position()
+        .map_err(|error| format!("读取便签窗口位置失败：{error}"))?;
+    let monitors = window.available_monitors().unwrap_or_default();
+    let center = (
+        position.x + size.width as i32 / 2,
+        position.y + size.height as i32 / 2,
+    );
+    let work_area = monitors.iter().find_map(|monitor| {
+        let area = monitor.work_area();
+        let inside = center.0 >= area.position.x
+            && center.0 < area.position.x + area.size.width as i32
+            && center.1 >= area.position.y
+            && center.1 < area.position.y + area.size.height as i32;
+        inside.then_some(area)
+    });
+    let (grant_w, grant_h) = work_area.map_or((0, 0), |area| {
+        let right = (area.position.x + area.size.width as i32 - position.x - size.width as i32)
+            .max(0) as u32;
+        let bottom = (area.position.y + area.size.height as i32 - position.y - size.height as i32)
+            .max(0) as u32;
+        let want_w = (extra_width.max(0.0) * scale).round() as u32;
+        let want_h = (extra_height.max(0.0) * scale).round() as u32;
+        (want_w.min(right), want_h.min(bottom))
+    });
+    if grant_w > 0 || grant_h > 0 {
+        window
+            .set_size(PhysicalSize::new(size.width + grant_w, size.height + grant_h))
+            .map_err(|error| format!("扩展便签窗口失败：{error}"))?;
+    }
+    Ok((
+        (size.width + grant_w) as f64 / scale,
+        (size.height + grant_h) as f64 / scale,
+    ))
+}
+
+/// 菜单关闭后把便签窗口恢复到纸张尺寸。
+#[tauri::command]
+pub fn note_menu_restore(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    window
+        .set_size(LogicalSize::new(width.max(120.0), height.max(120.0)))
+        .map_err(|error| format!("恢复便签窗口尺寸失败：{error}"))
 }
 
 #[tauri::command]
@@ -98,14 +171,14 @@ pub async fn note_close(app: AppHandle, window: WebviewWindow) -> Result<(), Str
     window.destroy().map_err(|error| format!("无法收起便签：{error}"))
 }
 
+/// 右键菜单粘贴：读取系统剪贴板中的纯文本（图片仍走 Ctrl+V 的附件导入流程）。
 #[tauri::command]
-pub async fn note_set_deleted(app: AppHandle, id: i64, deleted: bool) -> Result<(), String> {
-    if deleted && app.get_webview_window(&format!("{NOTE_PREFIX}{id}")).is_some() {
-        return Err("请先收起这张便签，再将它删除".into());
-    }
-    with_notes(&app, move |connection| storage::set_deleted(connection, id, deleted)).await?;
-    let _ = app.emit("notes:changed", ());
-    Ok(())
+pub fn note_read_clipboard_text() -> Result<String, String> {
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|error| format!("读取剪贴板失败：{error}"))?;
+    clipboard
+        .get_text()
+        .map_err(|_| "剪贴板里没有可粘贴的文本".to_string())
 }
 
 #[tauri::command]

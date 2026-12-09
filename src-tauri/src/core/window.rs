@@ -126,17 +126,25 @@ fn disable_dwm_transitions(win: &WebviewWindow) {
 #[cfg(not(windows))]
 fn disable_dwm_transitions(_win: &WebviewWindow) {}
 
+/// 便签首次打开时的默认逻辑尺寸，与轻量词典浮窗（420×380）保持一致。
+const NOTE_DEFAULT_SIZE: (f64, f64) = (420.0, 380.0);
+const NOTE_MIN_SIZE: (f64, f64) = (280.0, 210.0);
+
 fn place_note(
     area: NoteBounds,
     scale: f64,
     stored: Option<NoteBounds>,
     cursor: Option<(i32, i32)>,
+    reset_size: bool,
 ) -> NoteBounds {
     let scaled = |value: f64| (value * scale).round() as u32;
-    let width = stored.map_or(scaled(380.0), |bounds| bounds.width)
-        .max(scaled(280.0)).min(area.width);
-    let height = stored.map_or(scaled(310.0), |bounds| bounds.height)
-        .max(scaled(210.0)).min(area.height);
+    // 历史便签只沿用保存的位置，尺寸在首次打开时重置为新的默认值。
+    let (width, height) = match stored {
+        Some(bounds) if !reset_size => (bounds.width, bounds.height),
+        _ => (scaled(NOTE_DEFAULT_SIZE.0), scaled(NOTE_DEFAULT_SIZE.1)),
+    };
+    let width = width.max(scaled(NOTE_MIN_SIZE.0)).min(area.width);
+    let height = height.max(scaled(NOTE_MIN_SIZE.1)).min(area.height);
     let right = area.x + area.width as i32;
     let bottom = area.y + area.height as i32;
     let (x, y) = if let Some(bounds) = stored {
@@ -203,7 +211,7 @@ pub fn open_note_window(
                 y: area.position.y,
                 width: area.size.width,
                 height: area.size.height,
-            }, monitor.scale_factor(), stored, cursor)
+            }, monitor.scale_factor(), stored, cursor, note.needs_default_size())
         });
 
     let theme = if app.state::<crate::AppState>().is_light_theme.load(Ordering::Acquire) {
@@ -214,8 +222,8 @@ pub fn open_note_window(
     let _kicker = MainThreadPumpKicker::start();
     let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("note.html?theme={theme}").into()))
         .title("LiteKit 便签")
-        .inner_size(380.0, 310.0)
-        .min_inner_size(280.0, 210.0)
+        .inner_size(NOTE_DEFAULT_SIZE.0, NOTE_DEFAULT_SIZE.1)
+        .min_inner_size(NOTE_MIN_SIZE.0, NOTE_MIN_SIZE.1)
         .visible(false)
         .decorations(false)
         .shadow(false)
@@ -919,11 +927,12 @@ pub fn open_selector_window(
     session_id: u64,
     meta: &CapturedScreenMeta,
     mode: &str,
+    trigger_ms: u64,
 ) -> Result<(), String> {
     let label = selector_label(session_id, meta.monitor_idx);
     let active_flag = if meta.is_cursor_monitor { 1 } else { 0 };
     let url = format!(
-        "selector.html?sid={session_id}&mid={}&active={active_flag}&mode={mode}",
+        "selector.html?sid={session_id}&mid={}&active={active_flag}&mode={mode}&t={trigger_ms}",
         meta.monitor_idx
     );
 
@@ -1113,12 +1122,12 @@ pub fn close_ocr_result_window(app: &AppHandle) {
     }
 }
 
-/// 打开或复定位极简悬浮词典浮窗（支持拖拽、缩放、钉选、失焦自动隐藏，关闭即销毁零驻留内存）。
-pub fn open_dict_window(
+/// 创建（或复定位）悬浮词典浮窗，但不显示/不抢焦点；供热键划词路径与建窗并行执行。
+pub fn create_dict_window(
     app: &AppHandle,
     near_cursor: bool,
     initial_theme: &str,
-) -> Result<(), String> {
+) -> Result<WebviewWindow, String> {
     let win_w: f64 = 420.0;
     let win_h: f64 = 380.0;
 
@@ -1166,8 +1175,7 @@ pub fn open_dict_window(
         if let Some((tx, ty)) = target_pos {
             let _ = win.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
         }
-        focus_window_safely(&win);
-        return Ok(());
+        return Ok(win);
     }
 
     let url = format!("dict.html?theme={initial_theme}");
@@ -1183,7 +1191,7 @@ pub fn open_dict_window(
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(true)
-        .focused(true)
+        .focused(false)
         .build()
         .map_err(|e| format!("创建词典浮窗失败: {e}"))?;
     drop(_kicker);
@@ -1193,8 +1201,20 @@ pub fn open_dict_window(
     if let Some((tx, ty)) = target_pos {
         let _ = win.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
     }
-    focus_window_safely(&win);
-    Ok(())
+    Ok(win)
+}
+
+/// 显示词典浮窗并获取焦点（必须在主线程调用）。
+pub fn present_dict_window(win: &WebviewWindow) {
+    focus_window_safely(win);
+}
+
+/// 当前焦点是否仍在 LiteKit 自己的任意窗口上（便签、主界面、迷你栏等）。
+#[tauri::command]
+pub fn litekit_window_focused(app: AppHandle) -> bool {
+    app.webview_windows()
+        .values()
+        .any(|win| win.is_focused().unwrap_or(false))
 }
 
 pub fn close_dict_window(app: &AppHandle) {
@@ -1495,14 +1515,24 @@ mod tests {
     #[test]
     fn note_placement_keeps_secondary_monitor_work_area_and_dpi() {
         let area = NoteBounds { x: -1600, y: -120, width: 1600, height: 920 };
-        let fresh = place_note(area, 1.25, None, Some((-5, 798)));
-        assert_eq!(fresh.width, 475);
-        assert_eq!(fresh.height, 388);
-        assert!(fresh.x + (fresh.width as i32) < -5);
-        assert!(fresh.y + (fresh.height as i32) < 798);
+        let fresh = place_note(area, 1.25, None, Some((-5, 798)), false);
+        // 420×380 逻辑尺寸在 125% 缩放下是 525×475 物理像素。
+        assert_eq!((fresh.width, fresh.height), (525, 475));
+        assert_eq!((fresh.x, fresh.y), (-545, 308));
+        assert!(fresh.x >= area.x);
+        assert!(fresh.x + fresh.width as i32 <= area.x + area.width as i32);
+        assert!(fresh.y >= area.y);
+        assert!(fresh.y + fresh.height as i32 <= area.y + area.height as i32);
+
         let saved = NoteBounds { x: -15, y: 790, width: 430, height: 270 };
-        let restored = place_note(area, 1.0, Some(saved), None);
+        let restored = place_note(area, 1.0, Some(saved), None, false);
         assert_eq!((restored.x, restored.y), (-430, 530));
+        assert_eq!((restored.width, restored.height), (430, 270));
+
+        // 历史便签首次打开时沿用保存的位置，但尺寸统一重置为 420×380。
+        let reset = place_note(area, 1.0, Some(saved), None, true);
+        assert_eq!((reset.x, reset.y), (-420, 420));
+        assert_eq!((reset.width, reset.height), (420, 380));
     }
 
     #[test]

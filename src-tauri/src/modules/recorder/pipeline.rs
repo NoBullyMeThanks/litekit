@@ -215,6 +215,7 @@ where
     let fps = config.mp4_fps.clamp(10, 60);
     let frame_interval = Duration::from_nanos(1_000_000_000 / fps as u64);
     let default_dur_100ns = 10_000_000i64 / fps as i64;
+    let pipeline_started = Instant::now();
     let (out_w, out_h) = compute_mp4_output_size(config.phys_w, config.phys_h, config.resolution);
     let bitrate_bps = if config.mp4_bitrate_mbps > 0 {
         Some(config.mp4_bitrate_mbps.clamp(1, 50) * 1_000_000)
@@ -259,6 +260,11 @@ where
     let mut last_status_sec = u64::MAX;
     let mut audio_samples_written: i64 = 0; // per-channel frames at 48000 Hz
     let mut last_video_ts_100ns: i64 = -1;
+    let mut first_frame_logged = false;
+    info!(
+        "录屏：编码器与音频采集就绪 {}ms",
+        pipeline_started.elapsed().as_millis()
+    );
 
     while !stop_flag.load(Ordering::Acquire) {
         if paused_flag.load(Ordering::Acquire) {
@@ -311,6 +317,13 @@ where
                     };
                     encoder.write_video_frame_bgra(&bgra, ts_100ns, dur)?;
                     last_video_ts_100ns = ts_100ns;
+                    if !first_frame_logged {
+                        first_frame_logged = true;
+                        info!(
+                            "录屏：首帧已写入 {}ms",
+                            pipeline_started.elapsed().as_millis()
+                        );
+                    }
                 }
                 Err(e) => {
                     warn!("录屏抓帧跳过: {e}");
@@ -398,6 +411,7 @@ where
 {
     let gif_fps = config.gif_fps.clamp(5, 30);
     let frame_interval = Duration::from_millis(1000 / gif_fps as u64);
+    let pipeline_started = Instant::now();
     let mut encoder = GifFileEncoder::create(
         output_path,
         config.phys_w,
@@ -405,11 +419,16 @@ where
         gif_fps,
         config.gif_max_width,
     )?;
+    info!(
+        "录屏：GIF 编码器就绪 {}ms",
+        pipeline_started.elapsed().as_millis()
+    );
 
     let start_at = Instant::now();
     let mut paused_total = Duration::ZERO;
     let mut pause_started: Option<Instant> = None;
     let mut last_status_sec = u64::MAX;
+    let mut first_frame_logged = false;
 
     while !stop_flag.load(Ordering::Acquire) {
         if paused_flag.load(Ordering::Acquire) {
@@ -446,6 +465,13 @@ where
             false,
         ) {
             encoder.push_rgba_frame(&rgba, config.phys_w, config.phys_h)?;
+            if !first_frame_logged {
+                first_frame_logged = true;
+                info!(
+                    "录屏：GIF 首帧已写入 {}ms",
+                    pipeline_started.elapsed().as_millis()
+                );
+            }
         }
 
         let active_elapsed = start_at.elapsed().saturating_sub(paused_total);

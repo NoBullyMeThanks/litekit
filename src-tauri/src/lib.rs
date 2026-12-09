@@ -28,8 +28,8 @@ use crate::core::single_instance::{
 };
 use crate::core::tray::setup_tray;
 use crate::core::window::{
-    cancel_active_menu_mode, ensure_settings_window, flush_window_state, record_main_thread_id,
-    show_toast_popup, ToastPayload,
+    cancel_active_menu_mode, ensure_settings_window, flush_window_state, litekit_window_focused,
+    record_main_thread_id, show_toast_popup, ToastPayload,
 };
 use crate::modules::dict::commands::{
     close_dict_window_cmd, dict_ai_explain, dict_lookup, dict_suggest, get_dict_history,
@@ -40,8 +40,9 @@ use crate::modules::dict::ecdict::EcdictEngine;
 use crate::modules::dict::online_dict::OnlineDictClient;
 use crate::modules::dict::types::DictLookupResult;
 use crate::modules::notes::commands::{
-    note_add_image, note_close, note_create, note_from_screenshot, note_get, note_list, note_open,
-    note_open_link, note_read_image, note_save, note_set_deleted,
+    note_add_image, note_close, note_create, note_from_screenshot, note_get, note_menu_expand,
+    note_menu_restore, note_open, note_open_link, note_read_clipboard_text, note_read_image,
+    note_save, note_save_prefs,
 };
 use crate::modules::ocr::commands::{
     close_ocr_result, copy_ocr_text, get_ocr_result, ocr_recognize_region, start_ocr_selector,
@@ -59,7 +60,8 @@ use crate::modules::recorder::pipeline::{RecorderHandle, RecorderStatusEvent, Re
 use crate::modules::screenshot::commands::{
     cancel_screenshot, close_pin, copy_pin_image, copy_screenshot, copy_screenshot_pixels,
     focus_selector_window, get_capture_image, get_capture_meta, get_pin_image, pin_screenshot,
-    save_pin_image, save_screenshot, start_screenshot, start_screenshot_internal,
+    report_selector_ready, save_pin_image, save_screenshot, start_screenshot,
+    start_screenshot_internal,
 };
 use crate::modules::subtitle::commands::{
     clear_subtitle_history, delete_model_package, get_latest_toast, get_model_packages,
@@ -390,6 +392,7 @@ pub fn run() {
             start_screenshot,
             get_capture_meta,
             get_capture_image,
+            report_selector_ready,
             cancel_screenshot,
             copy_screenshot,
             copy_screenshot_pixels,
@@ -433,15 +436,18 @@ pub fn run() {
             set_dict_pinned,
             get_dict_pinned,
             close_dict_window_cmd,
+            litekit_window_focused,
             note_create,
             note_open,
             note_get,
-            note_list,
             note_save,
+            note_save_prefs,
+            note_menu_expand,
+            note_menu_restore,
             note_close,
-            note_set_deleted,
             note_add_image,
             note_read_image,
+            note_read_clipboard_text,
             note_open_link,
             note_from_screenshot,
         ])

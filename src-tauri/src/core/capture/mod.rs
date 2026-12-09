@@ -2,10 +2,12 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use arboard::{Clipboard, ImageData};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+use tracing::info;
 use xcap::Monitor;
 
 use crate::core::local::manager::preferred_data_root;
@@ -218,78 +220,145 @@ fn enumerate_visible_window_rects() -> Vec<(i32, i32, i32, i32)> {
     Vec::new()
 }
 
+/// 单块显示器的几何信息。`xcap::Monitor` 句柄不跨线程，抓图线程内用中心点重新获取。
+struct MonitorInfo {
+    idx: usize,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+    is_primary: bool,
+}
+
+fn capture_monitor_screen(
+    monitor_info: &MonitorInfo,
+    global_windows: &[(i32, i32, i32, i32)],
+    cursor_pos: Option<(i32, i32)>,
+) -> Result<CapturedScreen, String> {
+    let capture_started = Instant::now();
+    let center_x = monitor_info.x + monitor_info.width as i32 / 2;
+    let center_y = monitor_info.y + monitor_info.height as i32 / 2;
+    let monitor = Monitor::from_point(center_x, center_y)
+        .map_err(|e| format!("定位显示器 #{} 失败: {e}", monitor_info.idx))?;
+    let rgba = monitor
+        .capture_image()
+        .map_err(|e| format!("捕获显示器 #{} 画面失败: {e}", monitor_info.idx))?;
+    let capture_ms = capture_started.elapsed().as_millis();
+    let width = rgba.width();
+    let height = rgba.height();
+    info!(
+        "抓屏：显示器 #{} {width}×{height} 像素抓取 {capture_ms}ms",
+        monitor_info.idx
+    );
+
+    let monitor_x = monitor_info.x;
+    let monitor_y = monitor_info.y;
+    let mon_right = monitor_x + width as i32;
+    let mon_bottom = monitor_y + height as i32;
+
+    let is_cursor_monitor = cursor_pos
+        .map(|(cx, cy)| cx >= monitor_x && cx < mon_right && cy >= monitor_y && cy < mon_bottom)
+        .unwrap_or(monitor_info.is_primary);
+
+    let (initial_cursor_x, initial_cursor_y) = if is_cursor_monitor {
+        cursor_pos
+            .map(|(cx, cy)| (Some(cx - monitor_x), Some(cy - monitor_y)))
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
+
+    // 将与当前显示器相交的可见窗口裁剪并转换为本屏局部物理坐标（保留 Z 轴先后顺序）
+    let mut local_windows = Vec::new();
+    for &(l, t, r, b) in global_windows {
+        let il = l.max(monitor_x);
+        let it = t.max(monitor_y);
+        let ir = r.min(mon_right);
+        let ib = b.min(mon_bottom);
+        if ir - il >= 32 && ib - it >= 32 {
+            local_windows.push(DetectedWindowRect {
+                x: il - monitor_x,
+                y: it - monitor_y,
+                w: (ir - il) as u32,
+                h: (ib - it) as u32,
+            });
+        }
+    }
+
+    // 直接保留原生 RGBA8 像素帧，省去双屏 20MB+ PNG 编码与前端解码/GPU回读耗时
+    Ok(CapturedScreen {
+        meta: CapturedScreenMeta {
+            monitor_idx: monitor_info.idx,
+            width,
+            height,
+            monitor_x,
+            monitor_y,
+            scale_factor: monitor_info.scale_factor,
+            is_cursor_monitor,
+            initial_cursor_x,
+            initial_cursor_y,
+            windows: local_windows,
+        },
+        rgba_bytes: rgba.into_raw(),
+    })
+}
+
 /// 捕获全部已连接显示器的原生分辨率定格帧，并同步快照当前屏幕上的可见软件窗口边界（供截图悬停智能识别）。
+///
+/// 每块显示器各起一个抓图线程并发执行：抓图是 BitBlt + GetDIBits + 像素转换的纯 CPU/回读工作，
+/// 多屏并行后总耗时从「各屏相加」变为「取最慢一屏」。
 pub fn capture_all_monitors() -> Result<Vec<CapturedScreen>, String> {
+    let started = Instant::now();
     let monitors = Monitor::all().map_err(|e| format!("枚举显示器失败: {e}"))?;
     if monitors.is_empty() {
         return Err("未检测到可用显示器".into());
     }
 
+    let infos: Vec<MonitorInfo> = monitors
+        .iter()
+        .enumerate()
+        .map(|(idx, monitor)| MonitorInfo {
+            idx,
+            x: monitor.x().unwrap_or(0),
+            y: monitor.y().unwrap_or(0),
+            width: monitor.width().unwrap_or(0),
+            height: monitor.height().unwrap_or(0),
+            scale_factor: monitor.scale_factor().unwrap_or(1.0).max(0.5),
+            is_primary: monitor.is_primary().unwrap_or(idx == 0),
+        })
+        .collect();
+
     let cursor_pos = get_cursor_pos();
+    let windows_started = Instant::now();
     let global_windows = enumerate_visible_window_rects();
-    let mut results = Vec::with_capacity(monitors.len());
+    info!(
+        "抓屏：枚举显示器 {} 块 / 可见窗口 {} 个，{}ms",
+        infos.len(),
+        global_windows.len(),
+        windows_started.elapsed().as_millis()
+    );
 
-    for (idx, monitor) in monitors.into_iter().enumerate() {
-        let monitor_x = monitor.x().unwrap_or(0);
-        let monitor_y = monitor.y().unwrap_or(0);
-        let scale_factor = monitor.scale_factor().unwrap_or(1.0).max(0.5);
-
-        let rgba = monitor
-            .capture_image()
-            .map_err(|e| format!("捕获显示器 #{idx} 画面失败: {e}"))?;
-        let width = rgba.width();
-        let height = rgba.height();
-        let mon_right = monitor_x + width as i32;
-        let mon_bottom = monitor_y + height as i32;
-
-        let is_cursor_monitor = cursor_pos
-            .map(|(cx, cy)| cx >= monitor_x && cx < mon_right && cy >= monitor_y && cy < mon_bottom)
-            .unwrap_or_else(|| monitor.is_primary().unwrap_or(idx == 0));
-
-        let (initial_cursor_x, initial_cursor_y) = if is_cursor_monitor {
-            cursor_pos
-                .map(|(cx, cy)| (Some(cx - monitor_x), Some(cy - monitor_y)))
-                .unwrap_or((None, None))
-        } else {
-            (None, None)
-        };
-
-        // 将与当前显示器相交的可见窗口裁剪并转换为本屏局部物理坐标（保留 Z 轴先后顺序）
-        let mut local_windows = Vec::new();
-        for &(l, t, r, b) in &global_windows {
-            let il = l.max(monitor_x);
-            let it = t.max(monitor_y);
-            let ir = r.min(mon_right);
-            let ib = b.min(mon_bottom);
-            if ir - il >= 32 && ib - it >= 32 {
-                local_windows.push(DetectedWindowRect {
-                    x: il - monitor_x,
-                    y: it - monitor_y,
-                    w: (ir - il) as u32,
-                    h: (ib - it) as u32,
-                });
-            }
-        }
-
-        // 直接保留原生 RGBA8 像素帧，省去双屏 20MB+ PNG 编码与前端解码/GPU回读耗时
-        let rgba_bytes = rgba.into_raw();
-
-        results.push(CapturedScreen {
-            meta: CapturedScreenMeta {
-                monitor_idx: idx,
-                width,
-                height,
-                monitor_x,
-                monitor_y,
-                scale_factor,
-                is_cursor_monitor,
-                initial_cursor_x,
-                initial_cursor_y,
-                windows: local_windows,
-            },
-            rgba_bytes,
-        });
-    }
+    let parallel_started = Instant::now();
+    let captured: Vec<Result<CapturedScreen, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = infos
+            .iter()
+            .map(|monitor_info| {
+                let windows = &global_windows;
+                scope.spawn(move || capture_monitor_screen(monitor_info, windows, cursor_pos))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap_or_else(|_| Err("抓屏线程异常退出".to_string())))
+            .collect()
+    });
+    let mut results = captured.into_iter().collect::<Result<Vec<_>, _>>()?;
+    info!(
+        "抓屏：{} 块屏并行抓取完成 {}ms",
+        results.len(),
+        parallel_started.elapsed().as_millis()
+    );
 
     // 确保至少有一块屏幕标记为初始聚焦屏
     if !results.iter().any(|r| r.meta.is_cursor_monitor) {
@@ -298,6 +367,13 @@ pub fn capture_all_monitors() -> Result<Vec<CapturedScreen>, String> {
         }
     }
 
+    let total_bytes: usize = results.iter().map(|r| r.rgba_bytes.len()).sum();
+    info!(
+        "抓屏完成：{} 块屏 / {} MB / {}ms",
+        results.len(),
+        total_bytes / (1024 * 1024),
+        started.elapsed().as_millis()
+    );
     Ok(results)
 }
 

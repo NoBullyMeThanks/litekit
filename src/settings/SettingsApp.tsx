@@ -42,7 +42,6 @@ import {
   Zap,
 } from 'lucide-react';
 import { FlipFlow, MasonryLayout } from '../shared/FluidLayout';
-import { NotesPanel } from '../notes/NotesPanel';
 import { ThemedSelect } from '../shared/ThemedSelect';
 import type {
   AppSettings,
@@ -66,7 +65,7 @@ import type {
   VadSensitivity,
 } from '../shared/types';
 
-type NavTab = 'toolbox' | 'notes' | 'models' | 'settings';
+type NavTab = 'toolbox' | 'models' | 'settings';
 type HotkeyField = keyof HotkeyConfig;
 type RunModeId = 'lightweight' | 'custom_ai' | 'offline' | 'performance';
 type HighlightTarget =
@@ -88,21 +87,21 @@ const DEFAULT_RECORDER: RecorderSettingsConfig = {
 };
 
 const DEFAULT_HOTKEYS: HotkeyConfig = {
-  toggle_subtitle: 'Alt+S',
+  toggle_subtitle: 'Alt+1',
   toggle_click_through: 'Alt+L',
-  screenshot: 'Alt+A',
-  recorder: 'Alt+V',
-  dictionary: 'Alt+D',
-  note: 'Alt+N',
+  screenshot: 'Alt+2',
+  recorder: 'Alt+5',
+  dictionary: 'Alt+3',
+  note: 'Alt+4',
 };
 
 const HOTKEY_ITEMS: Array<{ field: HotkeyField; label: string }> = [
   { field: 'toggle_subtitle', label: '开启 / 停止实时字幕' },
-  { field: 'toggle_click_through', label: '切换字幕鼠标穿透' },
   { field: 'screenshot', label: '截图与识字' },
-  { field: 'recorder', label: '轻量录屏 / 停止' },
   { field: 'dictionary', label: '划词查词 / 词典' },
   { field: 'note', label: '新建桌面便签' },
+  { field: 'recorder', label: '轻量录屏 / 停止' },
+  { field: 'toggle_click_through', label: '切换字幕鼠标穿透' },
 ];
 
 function formatTimer(sec: number): string {
@@ -176,8 +175,8 @@ function toolMeta(id: string) {
     case 'sticky-notes':
       return {
         icon: StickyNote,
-        accentLight: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/14',
-        accentDark: 'bg-amber-500/14 text-amber-300 ring-1 ring-inset ring-amber-500/15',
+        accentLight: 'bg-slate-500/10 text-slate-600 ring-1 ring-inset ring-slate-900/10',
+        accentDark: 'bg-white/10 text-zinc-300 ring-1 ring-inset ring-white/15',
         tagline: '本地保存文字、链接和图片',
       };
     case 'dictionary':
@@ -451,7 +450,7 @@ export function SettingsApp() {
   }, [theme]);
 
   useEffect(() => {
-    // 阻止单按 Alt（或 Alt+A/S/L 全局热键后残留的 Alt 抬起）触发菜单栏焦点激活
+    // 阻止单按 Alt（或 Alt+1/2/L 全局热键后残留的 Alt 抬起）触发菜单栏焦点激活
     const suppressAltMenu = (e: KeyboardEvent) => {
       if (e.key === 'Alt') {
         e.preventDefault();
@@ -1203,7 +1202,6 @@ export function SettingsApp() {
         <nav className="flex flex-col gap-1 flex-1">
           {[
             { id: 'toolbox', label: '工具箱', icon: LayoutGrid },
-            { id: 'notes', label: '便签', icon: StickyNote },
             { id: 'models', label: '模型管理', icon: Cpu },
             { id: 'settings', label: '设置', icon: Settings },
           ].map((item) => {
@@ -1439,7 +1437,6 @@ export function SettingsApp() {
         </header>
 
         <main className="flex-1 min-w-0 overflow-y-auto px-6 pt-1 pb-6 space-y-6">
-          {tab === 'notes' && <NotesPanel />}
           {/* TAB 1: 工具箱（默认主页） */}
           {tab === 'toolbox' && (
             <div className="space-y-4 w-full">
@@ -1464,11 +1461,11 @@ export function SettingsApp() {
                       mod.id === 'realtime-subtitle'
                         ? settings.hotkeys.toggle_subtitle
                         : mod.id === 'screenshot-annotate'
-                          ? settings.hotkeys.screenshot || 'Alt+A'
+                          ? settings.hotkeys.screenshot || 'Alt+2'
                           : mod.id === 'lightweight-recorder'
-                            ? settings.hotkeys.recorder || 'Alt+V'
+                            ? settings.hotkeys.recorder || 'Alt+5'
                             : isDictCard
-                              ? settings.hotkeys.dictionary || 'Alt+D'
+                              ? settings.hotkeys.dictionary || 'Alt+3'
                               : isNoteCard
                                 ? settings.hotkeys.note
                                 : mod.default_hotkey;

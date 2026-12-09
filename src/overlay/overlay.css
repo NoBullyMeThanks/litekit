@@ -10,24 +10,19 @@
   overflow: hidden;
   border-radius: 16px;
   border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 2px 6px rgba(0, 0, 0, 0.45),
-    0 24px 56px -30px rgba(0, 0, 0, 0.9);
+  /* 透明浮窗不要外投影：在视频上会被窗口边界裁成一圈矩形阴影。 */
   transition:
     opacity 300ms cubic-bezier(0.2, 0.7, 0.2, 1),
-    border-color 200ms ease,
-    box-shadow 200ms ease;
+    border-color 200ms ease;
 }
 
 .ov-card.is-interactive:hover {
   border-color: rgba(255, 255, 255, 0.22);
 }
 
-/* 鼠标穿透态：去掉描边与投影，避免在视频上留下边框 */
+/* 鼠标穿透态：去掉描边，避免在视频上留下边框 */
 .ov-card.is-through {
   border-color: transparent;
-  box-shadow: none;
 }
 
 .ov-body {
@@ -49,8 +44,8 @@
   gap: 3px;
   width: 34px;
   height: 100%;
-  max-height: 34px;
-  min-height: 18px;
+  max-height: 22px;
+  min-height: 12px;
 }
 
 .ov-meter i {

@@ -5,7 +5,7 @@ use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::core::local::manager::{dict_ecdict_db_path, is_ecdict_installed, resolve_models_root};
-use crate::core::window::{close_dict_window, open_dict_window};
+use crate::core::window::{close_dict_window, create_dict_window, present_dict_window};
 use crate::AppState;
 
 use super::ecdict::EcdictEngine;
@@ -13,7 +13,7 @@ use super::online_dict::{
     clean_word_query, explain_word_with_custom_ai, is_word_like_query, translate_sentence_fallback,
     OnlineDictClient,
 };
-use super::selection::capture_selected_text;
+use super::selection::{capture_selection, SelectionCapture};
 use super::types::{DictLookupResult, DictSuggestion};
 
 const RECENT_HISTORY_CAP: usize = 30;
@@ -68,23 +68,15 @@ async fn push_recent_history(state: &AppState, query: &str) {
     }
 }
 
-/// 供全局热键（默认 Alt+D）触发：无钩子读取当前选中文本并在光标旁弹出词典浮窗。
-pub async fn open_dict_hotkey_internal(app: &AppHandle) -> Result<(), String> {
-    let selected = tokio::task::spawn_blocking(capture_selected_text)
-        .await
-        .ok()
-        .flatten();
-    if selected.is_none() {
-        tracing::warn!("Alt+D 划词：未取到选中文本，将打开空白词典窗口");
+async fn current_dict_theme(app: &AppHandle) -> &'static str {
+    match app.state::<AppState>().settings.lock().await.theme {
+        crate::core::settings::ThemeMode::Light => "light",
+        crate::core::settings::ThemeMode::Dark => "dark",
     }
-    open_dict_with_query_internal(app, selected, true).await
 }
 
-pub async fn open_dict_with_query_internal(
-    app: &AppHandle,
-    initial_query: Option<String>,
-    near_cursor: bool,
-) -> Result<(), String> {
+/// 把待查词条写入共享状态并广播，前端挂载后主动拉取即可显示。
+async fn set_dict_pending_state(app: &AppHandle, initial_query: Option<String>) -> Option<String> {
     let state = app.state::<AppState>();
     let cleaned = initial_query
         .map(|s| clean_word_query(&s))
@@ -105,21 +97,11 @@ pub async fn open_dict_with_query_internal(
         let _ = app.emit("dict:result", &idle);
     }
 
-    let initial_theme = match state.settings.lock().await.theme {
-        crate::core::settings::ThemeMode::Light => "light",
-        crate::core::settings::ThemeMode::Dark => "dark",
-    };
+    cleaned
+}
 
-    let app_main = app.clone();
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
-    app.run_on_main_thread(move || {
-        let r = open_dict_window(&app_main, near_cursor, initial_theme);
-        let _ = tx.send(r);
-    })
-    .map_err(|e| format!("调度打开词典浮窗失败: {e}"))?;
-    rx.await
-        .map_err(|_| "打开词典浮窗中断".to_string())??;
-
+/// 窗口显示后再触发查询（有词条走查询，没有则聚焦输入框）。
+async fn arm_dict_query(app: &AppHandle, cleaned: Option<String>) {
     if let Some(q) = cleaned {
         let app_bg = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -128,7 +110,94 @@ pub async fn open_dict_with_query_internal(
     } else {
         let _ = app.emit("dict:focus-input", ());
     }
+}
 
+fn run_on_main_thread<T: Send + 'static>(
+    app: &AppHandle,
+    task: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(task());
+    })
+    .map_err(|e| format!("调度词典浮窗任务失败: {e}"))?;
+    rx.recv()
+        .map_err(|_| "词典浮窗任务中断".to_string())
+}
+
+/// 供全局热键（默认 Alt+3）触发：无钩子读取当前选中文本并在光标旁弹出词典浮窗。
+///
+/// 关键优化：隐藏建窗与划词**并行**执行，关键路径从「划词 + 建窗」相加变为取最大值；
+/// 且 UI Automation 明确报告「支持选区但没选中」时不再白等 Ctrl+C 兜底。
+pub async fn open_dict_hotkey_internal(app: &AppHandle) -> Result<(), String> {
+    let started = Instant::now();
+    let theme = current_dict_theme(app).await;
+    let app_main = app.clone();
+    let create = tauri::async_runtime::spawn_blocking(move || {
+        let build_started = Instant::now();
+        let inner = app_main.clone();
+        let result = run_on_main_thread(&app_main, move || {
+            create_dict_window(&inner, true, theme)
+        });
+        (result, build_started.elapsed().as_millis())
+    });
+    let capture = tauri::async_runtime::spawn_blocking(|| {
+        let capture_started = Instant::now();
+        (capture_selection(), capture_started.elapsed().as_millis())
+    });
+    let (created, captured) = tokio::join!(create, capture);
+    let (created, build_ms) = created.map_err(|e| format!("词典建窗任务中断: {e}"))?;
+    let (captured, capture_ms) = captured.map_err(|e| format!("划词任务中断: {e}"))?;
+    let win = created??;
+
+    let selected = match captured {
+        SelectionCapture::Text(text) => Some(text),
+        SelectionCapture::Empty => None,
+        SelectionCapture::Unsupported => {
+            tracing::warn!("词典：未取到选中文本，将打开空白词典窗口");
+            None
+        }
+    };
+
+    let cleaned = set_dict_pending_state(app, selected).await;
+
+    let win_show = win.clone();
+    app.run_on_main_thread(move || present_dict_window(&win_show))
+        .map_err(|e| format!("显示词典浮窗失败: {e}"))?;
+    tracing::info!(
+        "词典浮窗就绪：{}ms（划词 {}ms / 建窗 {}ms）",
+        started.elapsed().as_millis(),
+        capture_ms,
+        build_ms,
+    );
+
+    arm_dict_query(app, cleaned).await;
+    Ok(())
+}
+
+pub async fn open_dict_with_query_internal(
+    app: &AppHandle,
+    initial_query: Option<String>,
+    near_cursor: bool,
+) -> Result<(), String> {
+    let theme = current_dict_theme(app).await;
+    let cleaned = set_dict_pending_state(app, initial_query).await;
+
+    let app_main = app.clone();
+    let created = tauri::async_runtime::spawn_blocking(move || {
+        let inner = app_main.clone();
+        run_on_main_thread(&app_main, move || {
+            create_dict_window(&inner, near_cursor, theme)
+        })
+    })
+    .await
+    .map_err(|e| format!("词典建窗任务中断: {e}"))??;
+    let win = created?;
+    let win_show = win.clone();
+    app.run_on_main_thread(move || present_dict_window(&win_show))
+        .map_err(|e| format!("显示词典浮窗失败: {e}"))?;
+
+    arm_dict_query(app, cleaned).await;
     Ok(())
 }
 

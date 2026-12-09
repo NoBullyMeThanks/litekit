@@ -1,4 +1,7 @@
+use std::time::Instant;
+
 use tauri::{AppHandle, Emitter, Manager, State};
+use tracing::info;
 
 use crate::core::capture::{
     copy_text_to_clipboard, pick_folder_dialog, resolve_recordings_dir_with,
@@ -81,6 +84,7 @@ pub async fn start_screen_recording(
     }
 
     // 在录屏选区外侧打开极简悬浮录制胶囊条（避免被录进画面里）
+    let bar_started = Instant::now();
     let app_main = app.clone();
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
     app.run_on_main_thread(move || {
@@ -90,7 +94,9 @@ pub async fn start_screen_recording(
     .map_err(|e| format!("调度打开录屏控制条失败: {e}"))?;
     rx.await
         .map_err(|_| "打开录屏控制条中断".to_string())??;
+    info!("录屏：控制条就绪 {}ms", bar_started.elapsed().as_millis());
 
+    let worker_started = Instant::now();
     let app_cb = app.clone();
     let handle = start_recording(
         RecordingConfig {
@@ -119,6 +125,7 @@ pub async fn start_screen_recording(
             let _ = app_cb.emit("recorder:status", &ev);
         },
     )?;
+    info!("录屏：采集线程已启动 {}ms", worker_started.elapsed().as_millis());
 
     {
         *state.recorder.lock().await = Some(handle);

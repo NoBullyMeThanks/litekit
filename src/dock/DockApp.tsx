@@ -225,7 +225,7 @@ export function DockApp() {
             type="button"
             disabled={startingSub}
             onClick={handleToggleSubtitle}
-            title={`实时字幕 (${settings?.hotkeys.toggle_subtitle || 'Alt+S'})`}
+            title={`实时字幕 (${settings?.hotkeys.toggle_subtitle || 'Alt+1'})`}
             className={`${toolBtnLayout} disabled:opacity-60 ${
               subStatus.running
                 ? isLight
@@ -253,7 +253,7 @@ export function DockApp() {
                 invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
               )
             }
-            title={`截图与识字 (${settings?.hotkeys.screenshot || 'Alt+A'})`}
+            title={`截图与识字 (${settings?.hotkeys.screenshot || 'Alt+2'})`}
             className={`${toolBtnLayout} ${btnBase}`}
           >
             <Camera className="w-3.5 h-3.5 shrink-0 text-violet-500" />
@@ -263,11 +263,41 @@ export function DockApp() {
           <button
             type="button"
             onClick={() =>
+              invoke('open_dict_window_cmd', { initialQuery: null }).catch((err) =>
+                invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
+              )
+            }
+            title={`轻量词典 (${settings?.hotkeys.dictionary || 'Alt+3'})`}
+            className={`${toolBtnLayout} ${btnBase}`}
+          >
+            <BookOpen className="w-3.5 h-3.5 shrink-0 text-teal-500" />
+            <span>词典</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              invoke('note_create').catch((err) =>
+                invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
+              )
+            }
+            title={settings?.hotkeys.note ? `桌面便签 (${settings.hotkeys.note})` : '桌面便签'}
+            className={`${toolBtnLayout} ${btnBase}`}
+          >
+            <StickyNote
+              className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}
+            />
+            <span>便签</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
               invoke('start_recorder_selector', { hideSettings: false }).catch((err) =>
                 invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
               )
             }
-            title={`轻量录屏 (${settings?.hotkeys.recorder || 'Alt+V'})`}
+            title={`轻量录屏 (${settings?.hotkeys.recorder || 'Alt+5'})`}
             className={`${toolBtnLayout} ${
               isRecording
                 ? isLight
@@ -282,33 +312,6 @@ export function DockApp() {
               }`}
             />
             <span>{isRecording ? '停止' : '录屏'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              invoke('open_dict_window_cmd', { initialQuery: null }).catch((err) =>
-                invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
-              )
-            }
-            title={`轻量词典 (${settings?.hotkeys.dictionary || 'Alt+D'})`}
-            className={`${toolBtnLayout} ${btnBase}`}
-          >
-            <BookOpen className="w-3.5 h-3.5 shrink-0 text-teal-500" />
-            <span>词典</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              invoke('note_create').catch((err) =>
-                invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
-              )
-            }
-            title={settings?.hotkeys.note ? `桌面便签 (${settings.hotkeys.note})` : '桌面便签'}
-            className={`${toolBtnLayout} ${btnBase}`}
-          >
-            <StickyNote className="w-3.5 h-3.5 shrink-0 text-amber-500" />
-            <span>便签</span>
           </button>
         </div>
 

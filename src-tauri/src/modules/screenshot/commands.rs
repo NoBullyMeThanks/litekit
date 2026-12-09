@@ -1,11 +1,12 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tracing::info;
 
 use crate::core::capture::{
     capture_all_monitors, copy_png_to_clipboard, copy_rgba_to_clipboard, save_png_to_disk,
@@ -76,7 +77,13 @@ pub async fn start_selector_with_mode(
     hide_settings: bool,
     mode: &str,
 ) -> Result<(), String> {
+    let trigger_at = Instant::now();
+    let trigger_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
     let state = app.state::<AppState>();
+    info!("选区触发：mode={mode} hide_settings={hide_settings}");
 
     // 防重入与按键连击保护：防止多个热键并发建窗导致 WebView2 UI 线程死锁
     if state
@@ -96,15 +103,27 @@ pub async fn start_selector_with_mode(
     if hide_settings {
         if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
             // 最小化而非隐藏，确保软件始终保留在 Windows 任务栏中，用户可随时从任务栏一键切回
+            let minimized_at = Instant::now();
             let _ = win.minimize();
             tokio::time::sleep(Duration::from_millis(220)).await;
+            info!("选区：主界面最小化等待 {}ms", minimized_at.elapsed().as_millis());
         }
     }
 
     // 同步冻结全部显示器的原生 RGBA 画面（零 PNG 编码开销）
+    let capture_started = Instant::now();
     let captures = tokio::task::spawn_blocking(capture_all_monitors)
         .await
         .map_err(|e| format!("抓屏线程异常: {e}"))??;
+    let capture_ms = capture_started.elapsed().as_millis();
+    let capture_bytes: usize = captures.iter().map(|c| c.rgba_bytes.len()).sum();
+    info!(
+        "选区：抓屏完成 {} 块屏 / {} MB / {}ms（距触发 {}ms）",
+        captures.len(),
+        capture_bytes / (1024 * 1024),
+        capture_ms,
+        trigger_at.elapsed().as_millis()
+    );
 
     let metas: Vec<CapturedScreenMeta> = captures.iter().map(|c| c.meta.clone()).collect();
     let session_id = state.capture_session.fetch_add(1, Ordering::SeqCst) + 1;
@@ -124,6 +143,8 @@ pub async fn start_selector_with_mode(
     for meta in ordered_metas {
         let app_main = app.clone();
         let mode_cur = mode_owned.clone();
+        let (monitor_idx, monitor_w, monitor_h) = (meta.monitor_idx, meta.width, meta.height);
+        let window_started = Instant::now();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         app.run_on_main_thread(move || {
             let res = if app_main
@@ -132,7 +153,7 @@ pub async fn start_selector_with_mode(
                 .load(Ordering::Acquire)
                 == session_id
             {
-                open_selector_window(&app_main, session_id, &meta, &mode_cur)
+                open_selector_window(&app_main, session_id, &meta, &mode_cur, trigger_ms)
             } else {
                 Ok(())
             };
@@ -143,8 +164,17 @@ pub async fn start_selector_with_mode(
         done_rx
             .await
             .map_err(|_| "等待选区窗口创建中断".to_string())??;
+        info!(
+            "选区：显示器 #{monitor_idx} {monitor_w}×{monitor_h} 建窗 {}ms（距触发 {}ms）",
+            window_started.elapsed().as_millis(),
+            trigger_at.elapsed().as_millis()
+        );
     }
 
+    info!(
+        "选区：全部窗口显示完成，总 {}ms",
+        trigger_at.elapsed().as_millis()
+    );
     Ok(())
 }
 
@@ -185,12 +215,38 @@ pub async fn get_capture_image(
     state: State<'_, AppState>,
     monitor_idx: usize,
 ) -> Result<Response, String> {
+    let started = Instant::now();
     let guard = state.pending_captures.lock().await;
     let bytes = guard
         .get(&monitor_idx)
         .map(|c| c.rgba_bytes.clone())
         .ok_or_else(|| format!("显示器 #{monitor_idx} 没有待处理的截图图像"))?;
+    info!(
+        "选区取图：显示器 #{} {} MB / 拷贝 {}ms",
+        monitor_idx,
+        bytes.len() / (1024 * 1024),
+        started.elapsed().as_millis()
+    );
     Ok(Response::new(bytes))
+}
+
+/// 选区页面首帧就绪打点：用于定位「按热键 → 冻结画面真正可见」的耗时分布。
+#[tauri::command]
+pub fn report_selector_ready(
+    window: WebviewWindow,
+    monitor_idx: usize,
+    since_trigger_ms: u64,
+    page_ms: u64,
+    bitmap_ms: u64,
+) {
+    info!(
+        "选区首帧：{} 显示器 #{} 距触发 {}ms（页面启动 {}ms / 拉图+解码 {}ms）",
+        window.label(),
+        monitor_idx,
+        since_trigger_ms,
+        page_ms,
+        bitmap_ms
+    );
 }
 
 #[tauri::command]

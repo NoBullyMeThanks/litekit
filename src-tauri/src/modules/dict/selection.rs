@@ -2,6 +2,17 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
+/// 划词结果分三态，用于避免「当前窗口根本不支持文本选区」时的无谓等待：
+/// - `Text`：确实读到选中文本；
+/// - `Empty`：焦点元素支持文本选区，但当前没有选中任何内容 → 直接开空白词典，不再模拟 Ctrl+C；
+/// - `Unsupported`：焦点元素不支持 UI Automation 文本选区（自绘/老式控件）→ 才退回剪贴板方案。
+#[derive(Debug)]
+pub enum SelectionCapture {
+    Text(String),
+    Empty,
+    Unsupported,
+}
+
 /// 无全局钩子安全划词读取。
 ///
 /// 优先走 **UI Automation**：直接向当前焦点元素索取文本选区，完全不依赖模拟按键与剪贴板，
@@ -10,28 +21,39 @@ use tracing::{info, warn};
 /// UIA 拿不到时（少数自绘界面/老式控件）退回旧方案：
 /// 1. 备份当前剪贴板文本，记录剪贴板序列号；
 /// 2. 释放 Alt/Shift 并通过 `SendInput` 注入 `Ctrl+C`；
-/// 3. 轮询序列号变化，有变化则读取并还原旧文本；第一次没反应时隔 120ms 重试一次。
+/// 3. 轮询序列号变化，有变化则读取并还原旧文本；第一次没反应时隔 60ms 重试一次。
 #[cfg(windows)]
-pub fn capture_selected_text() -> Option<String> {
+pub fn capture_selection() -> SelectionCapture {
     let started = Instant::now();
-    if let Some(text) = uia_selected_text_with_timeout(Duration::from_millis(700)) {
-        info!(
-            "划词成功：UI Automation 读到 {} 个字符（{}ms）",
-            text.chars().count(),
-            started.elapsed().as_millis()
-        );
-        return Some(text);
+    match uia_selection_with_timeout(Duration::from_millis(500)) {
+        SelectionCapture::Text(text) => {
+            info!(
+                "划词成功：UI Automation 读到 {} 个字符（{}ms）",
+                text.chars().count(),
+                started.elapsed().as_millis()
+            );
+            SelectionCapture::Text(text)
+        }
+        SelectionCapture::Empty => {
+            info!(
+                "划词：当前焦点支持文本选区但没有选中内容（{}ms），直接打开空白词典",
+                started.elapsed().as_millis()
+            );
+            SelectionCapture::Empty
+        }
+        SelectionCapture::Unsupported => {
+            info!(
+                "划词：UI Automation 未取到选区（{}ms），改用 Ctrl+C 方案",
+                started.elapsed().as_millis()
+            );
+            capture_selection_via_clipboard()
+        }
     }
-    info!(
-        "划词：UI Automation 未取到选区（{}ms），改用 Ctrl+C 方案",
-        started.elapsed().as_millis()
-    );
-    capture_selected_text_via_clipboard()
 }
 
 /// 通过 UI Automation 读取焦点元素的文本选区。
 #[cfg(windows)]
-fn uia_selected_text() -> Option<String> {
+fn uia_selection() -> SelectionCapture {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
@@ -43,13 +65,28 @@ fn uia_selected_text() -> Option<String> {
         // 该线程可能已被初始化为 MTA（返回 RPC_E_CHANGED_MODE），忽略即可继续使用 COM
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        let focused = automation.GetFocusedElement().ok()?;
-        let pattern: IUIAutomationTextPattern =
-            focused.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
-        let ranges = pattern.GetSelection().ok()?;
-        let count = ranges.Length().ok()?;
+        let Ok(automation) = CoCreateInstance::<_, IUIAutomation>(
+            &CUIAutomation,
+            None,
+            CLSCTX_INPROC_SERVER,
+        ) else {
+            return SelectionCapture::Unsupported;
+        };
+        let Ok(focused) = automation.GetFocusedElement() else {
+            return SelectionCapture::Unsupported;
+        };
+        let Ok(pattern) = focused.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+        else {
+            // 焦点元素不支持 TextPattern，可能是自绘界面，才值得退回剪贴板方案
+            return SelectionCapture::Unsupported;
+        };
+        let Ok(ranges) = pattern.GetSelection() else {
+            return SelectionCapture::Unsupported;
+        };
+        let count = ranges.Length().unwrap_or(0);
+        if count == 0 {
+            return SelectionCapture::Empty;
+        }
 
         let mut collected = String::new();
         for index in 0..count {
@@ -62,23 +99,25 @@ fn uia_selected_text() -> Option<String> {
 
         let cleaned = sanitize_selection(&collected);
         if cleaned.is_empty() {
-            None
+            SelectionCapture::Empty
         } else {
-            Some(cleaned)
+            SelectionCapture::Text(cleaned)
         }
     }
 }
 
 /// UIA 调用可能因第三方无障碍提供者卡住，放到独立线程并限时等待，超时即降级。
 #[cfg(windows)]
-fn uia_selected_text_with_timeout(timeout: Duration) -> Option<String> {
+fn uia_selection_with_timeout(timeout: Duration) -> SelectionCapture {
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("litekit-uia".into())
         .spawn(move || {
-            let _ = sender.send(uia_selected_text());
-        })
-        .ok()?;
+            let _ = sender.send(uia_selection());
+        });
+    if spawned.is_err() {
+        return SelectionCapture::Unsupported;
+    }
     match receiver.recv_timeout(timeout) {
         Ok(value) => value,
         Err(_) => {
@@ -86,19 +125,19 @@ fn uia_selected_text_with_timeout(timeout: Duration) -> Option<String> {
                 "划词：UI Automation 超过 {}ms 未返回，改用剪贴板方案",
                 timeout.as_millis()
             );
-            None
+            SelectionCapture::Unsupported
         }
     }
 }
 
 #[cfg(not(windows))]
-pub fn capture_selected_text() -> Option<String> {
-    None
+pub fn capture_selection() -> SelectionCapture {
+    SelectionCapture::Unsupported
 }
 
 /// 旧方案：模拟 Ctrl+C 后读剪贴板（兼容不支持 UI Automation 的程序）。
 #[cfg(windows)]
-fn capture_selected_text_via_clipboard() -> Option<String> {
+fn capture_selection_via_clipboard() -> SelectionCapture {
     use arboard::Clipboard;
     use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -109,14 +148,14 @@ fn capture_selected_text_via_clipboard() -> Option<String> {
     const VK_C: u16 = 0x43;
     const ATTEMPTS: usize = 2;
     const WAIT_AFTER_RELEASE_MS: u64 = 40;
-    const WAIT_FOR_CLIPBOARD_MS: u64 = 220;
-    const RETRY_DELAY_MS: u64 = 120;
+    const WAIT_FOR_CLIPBOARD_MS: u64 = 140;
+    const RETRY_DELAY_MS: u64 = 60;
 
     let mut clipboard = match Clipboard::new() {
         Ok(clipboard) => clipboard,
         Err(error) => {
             warn!("划词失败：无法打开剪贴板（可能被其它程序占用）: {error}");
-            return None;
+            return SelectionCapture::Unsupported;
         }
     };
     let prev_text = clipboard.get_text().ok();
@@ -179,7 +218,7 @@ fn capture_selected_text_via_clipboard() -> Option<String> {
                 "划词失败：Ctrl+C 注入被系统拦截（只发出 {injected}/{} 个事件）",
                 ctrl_c.len()
             );
-            return None;
+            return SelectionCapture::Unsupported;
         }
 
         let started = Instant::now();
@@ -201,7 +240,7 @@ fn capture_selected_text_via_clipboard() -> Option<String> {
                 "划词失败：{} 次注入 Ctrl+C 后剪贴板序列号均未变化（前台程序忽略合成按键，或当前没有选中文本）",
                 ATTEMPTS
             );
-            return None;
+            return SelectionCapture::Unsupported;
         }
 
         std::thread::sleep(Duration::from_millis(8));
@@ -210,14 +249,14 @@ fn capture_selected_text_via_clipboard() -> Option<String> {
                 let cleaned = sanitize_selection(&raw);
                 if cleaned.is_empty() {
                     warn!("划词失败：剪贴板已更新但取到的文本为空");
-                    None
+                    SelectionCapture::Unsupported
                 } else {
-                    Some(cleaned)
+                    SelectionCapture::Text(cleaned)
                 }
             }
             Err(error) => {
                 warn!("划词失败：读取剪贴板文本失败: {error}");
-                None
+                SelectionCapture::Unsupported
             }
         };
 
@@ -227,7 +266,7 @@ fn capture_selected_text_via_clipboard() -> Option<String> {
         return selected;
     }
 
-    None
+    SelectionCapture::Unsupported
 }
 
 fn sanitize_selection(raw: &str) -> String {
