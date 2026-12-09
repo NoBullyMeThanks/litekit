@@ -12,6 +12,7 @@ import {
   Pin,
   ScanText,
   Square,
+  StickyNote,
   Subtitles,
   Type,
   Undo2,
@@ -662,6 +663,20 @@ export function SelectorApp() {
     }
   }, [busy, getRegionOptions, commitTextInput, exportCroppedPng]);
 
+  const handleAddToNote = useCallback(async () => {
+    if (busy || !selection) return;
+    commitTextInput();
+    setBusy(true);
+    try {
+      const png = await exportCroppedPng();
+      if (png) await invoke('note_from_screenshot', png);
+    } catch (error) {
+      void invoke('show_toast', { kind: 'err', message: String(error) }).catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, selection, commitTextInput, exportCroppedPng]);
+
   const handleOcrRecognize = useCallback(async () => {
     if (busy) return;
     const region = getRegionOptions();
@@ -1006,8 +1021,8 @@ export function SelectorApp() {
           ? 326
           : 256
         : tool !== 'select'
-          ? 604
-          : 472;
+          ? 636
+          : 504;
     const tbH = 44;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -1390,6 +1405,15 @@ export function SelectorApp() {
               className="p-1.5 rounded-lg text-zinc-200 hover:bg-white/10 cursor-pointer"
             >
               <Download className="w-4 h-4" />
+            </button>
+          </span>
+
+          <span className="inline-flex" {...tipBind('添加到便签')}>
+            <button type="button" aria-label="添加到便签" disabled={busy}
+              onClick={handleAddToNote}
+              className="p-1.5 rounded-lg text-amber-300 hover:bg-amber-500/15 disabled:opacity-40 cursor-pointer"
+            >
+              <StickyNote className="w-4 h-4" />
             </button>
           </span>
 

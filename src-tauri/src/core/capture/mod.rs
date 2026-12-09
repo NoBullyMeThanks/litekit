@@ -8,7 +8,7 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use xcap::Monitor;
 
-use crate::core::local::manager::resolve_models_root;
+use crate::core::local::manager::preferred_data_root;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetectedWindowRect {
@@ -616,12 +616,10 @@ pub fn capture_region_for_recording(
     Err("当前平台暂不支持局部录屏抓帧".into())
 }
 
-/// 默认数据根目录（与 models 同级，绝不占用 C 盘）。
+/// 默认数据根目录（截图 / 录屏）：与模型共用同一个「程序数据根目录」——
+/// 发行版是安装目录，开发态是仓库根目录（自动避开 `target/`），都不占用 C 盘。
 pub fn default_app_data_root() -> PathBuf {
-    resolve_models_root()
-        .parent()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    preferred_data_root()
 }
 
 pub fn resolve_screenshots_dir_with(custom: Option<&str>) -> Result<PathBuf, String> {

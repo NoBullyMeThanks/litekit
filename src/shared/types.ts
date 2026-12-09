@@ -36,6 +36,7 @@ export interface HotkeyConfig {
   screenshot: string;
   recorder: string;
   dictionary: string;
+  note: string;
 }
 
 export type RecordingFormat = 'mp4' | 'gif';

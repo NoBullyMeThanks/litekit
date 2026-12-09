@@ -13,7 +13,9 @@ use tracing::{info, warn};
 
 use crate::core::capture::CapturedScreen;
 use crate::core::dock::stop_dock_controller;
-use crate::core::local::manager::{init_app_model_dirs, set_custom_models_root};
+use crate::core::local::manager::{
+    init_app_model_dirs, migrate_legacy_models_if_needed, set_custom_models_root,
+};
 use crate::core::local::ocr::PpOcrV4Engine;
 use crate::core::logging::init_logging_and_panic_hook;
 use crate::core::settings::{
@@ -37,6 +39,10 @@ use crate::modules::dict::commands::{
 use crate::modules::dict::ecdict::EcdictEngine;
 use crate::modules::dict::online_dict::OnlineDictClient;
 use crate::modules::dict::types::DictLookupResult;
+use crate::modules::notes::commands::{
+    note_add_image, note_close, note_create, note_from_screenshot, note_get, note_list, note_open,
+    note_open_link, note_read_image, note_save, note_set_deleted,
+};
 use crate::modules::ocr::commands::{
     close_ocr_result, copy_ocr_text, get_ocr_result, ocr_recognize_region, start_ocr_selector,
     start_ocr_tracking, OcrResultPayload,
@@ -108,6 +114,7 @@ pub fn reload_global_hotkeys(app: &tauri::AppHandle, hotkeys: &HotkeyConfig) -> 
         ("截图与识字", hotkeys.screenshot.trim()),
         ("轻量录屏 / 停止", hotkeys.recorder.trim()),
         ("划词查词 / 词典", hotkeys.dictionary.trim()),
+        ("新建桌面便签", hotkeys.note.trim()),
     ];
 
     // 1. 校验非空热键语法合法性及内部冲突
@@ -212,6 +219,20 @@ pub fn reload_global_hotkeys(app: &tauri::AppHandle, hotkeys: &HotkeyConfig) -> 
         }),
     ));
 
+    record_res(register(
+        hotkeys.note.trim(),
+        "新建桌面便签",
+        Box::new(|app| {
+            cancel_active_menu_mode(app);
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = note_create(handle.clone()).await {
+                    show_toast_popup(&handle, "err", error, 3200);
+                }
+            });
+        }),
+    ));
+
     if let Some(err) = first_err {
         return Err(err);
     }
@@ -272,6 +293,13 @@ pub fn run() {
             let loaded_settings = load_settings_from_disk(app.handle());
             let loaded_window_state = load_window_state_from_disk(app.handle());
             set_custom_models_root(loaded_settings.models_dir.as_deref());
+            // 模型根固定在「程序数据根目录/models」（开发态为仓库根目录，不再落在 target/ 内）：
+            // 首次启动把旧位置已下载的模型搬运过来，避免用户重新下载数百 MB 的模型。
+            if loaded_settings.models_dir.is_none() {
+                if let Some(legacy) = migrate_legacy_models_if_needed() {
+                    info!("历史模型已从 {} 迁移到新的模型根目录", legacy.display());
+                }
+            }
             let initial_settings = loaded_settings.clone();
 
             app.manage(AppState {
@@ -405,6 +433,17 @@ pub fn run() {
             set_dict_pinned,
             get_dict_pinned,
             close_dict_window_cmd,
+            note_create,
+            note_open,
+            note_get,
+            note_list,
+            note_save,
+            note_close,
+            note_set_deleted,
+            note_add_image,
+            note_read_image,
+            note_open_link,
+            note_from_screenshot,
         ])
         .build(tauri::generate_context!())
         .expect("构建 LiteKit Tauri 应用失败");

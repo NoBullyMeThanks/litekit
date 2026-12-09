@@ -1,4 +1,5 @@
 pub mod dict;
+pub mod notes;
 pub mod ocr;
 pub mod recorder;
 pub mod screenshot;

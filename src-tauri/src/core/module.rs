@@ -56,5 +56,14 @@ pub fn builtin_toolbox_descriptors() -> Vec<ToolDescriptor> {
             availability: ModuleAvailability::Active,
             shared_engines: vec![],
         },
+        ToolDescriptor {
+            id: "sticky-notes".into(),
+            name: "桌面便签".into(),
+            description: "在鼠标旁记下文字、链接与图片".into(),
+            default_hotkey: Some("Alt+N".into()),
+            phase: "已就绪".into(),
+            availability: ModuleAvailability::Active,
+            shared_engines: vec![],
+        },
     ]
 }

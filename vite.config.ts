@@ -12,6 +12,15 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     host: host || false,
+    watch: {
+      // Rust 端由 Tauri 自己监听。跳过构建产物和本地数据，避免 Vite 在 Windows 上被大量文件事件拖住。
+      ignored: [
+        '**/src-tauri/**',
+        '**/models/**',
+        '**/recordings/**',
+        '**/screenshots/**',
+      ],
+    },
     hmr: host
       ? {
           protocol: 'ws',
@@ -34,6 +43,7 @@ export default defineConfig({
         recorder: resolve(__dirname, 'recorder.html'),
         dock: resolve(__dirname, 'dock.html'),
         toast: resolve(__dirname, 'toast.html'),
+        note: resolve(__dirname, 'note.html'),
       },
     },
   },

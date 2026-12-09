@@ -11,6 +11,7 @@ import {
   Loader2,
   Maximize2,
   Moon,
+  StickyNote,
   Sun,
   Video,
   X,
@@ -147,8 +148,8 @@ export function DockApp() {
     : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.09]';
 
   const toolBtnLayout = isVertical
-    ? 'w-full px-1 py-1.5 rounded-xl text-[11px] leading-none font-medium flex flex-col items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer'
-    : 'px-2.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer';
+    ? 'w-full px-1 py-1 rounded-xl text-[11px] leading-none font-medium flex flex-col items-center justify-center gap-0.5 whitespace-nowrap transition cursor-pointer'
+    : 'px-1.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer';
 
   const edgeHandleWrapClass = (() => {
     switch (dockState.edge) {
@@ -212,7 +213,7 @@ export function DockApp() {
           />
         )}
 
-        {/* 四大核心功能一键触发按钮 */}
+        {/* 工具快捷入口 */}
         <div
           className={
             isVertical
@@ -295,6 +296,19 @@ export function DockApp() {
           >
             <BookOpen className="w-3.5 h-3.5 shrink-0 text-teal-500" />
             <span>词典</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              invoke('note_create').catch((err) =>
+                invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
+              )
+            }
+            title={settings?.hotkeys.note ? `桌面便签 (${settings.hotkeys.note})` : '桌面便签'}
+            className={`${toolBtnLayout} ${btnBase}`}
+          >
+            <StickyNote className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+            <span>便签</span>
           </button>
         </div>
 

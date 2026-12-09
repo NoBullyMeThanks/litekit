@@ -15,6 +15,7 @@ use crate::core::dock::{
     DOCK_H_HEIGHT, DOCK_H_WIDTH,
 };
 use crate::core::settings::{save_window_state_to_disk, OverlayPos, WindowBounds};
+use crate::modules::notes::{NoteBounds, NoteRecord};
 
 pub const OVERLAY_LABEL: &str = "overlay";
 pub const SETTINGS_LABEL: &str = "settings";
@@ -24,6 +25,7 @@ pub const DICT_LABEL: &str = "dict";
 pub const RECORDER_BAR_LABEL: &str = "recorder-bar";
 pub const DOCK_LABEL: &str = "dock";
 pub const TOAST_LABEL: &str = "toast";
+pub const NOTE_PREFIX: &str = "note-";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToastPayload {
@@ -123,6 +125,119 @@ fn disable_dwm_transitions(win: &WebviewWindow) {
 
 #[cfg(not(windows))]
 fn disable_dwm_transitions(_win: &WebviewWindow) {}
+
+fn place_note(
+    area: NoteBounds,
+    scale: f64,
+    stored: Option<NoteBounds>,
+    cursor: Option<(i32, i32)>,
+) -> NoteBounds {
+    let scaled = |value: f64| (value * scale).round() as u32;
+    let width = stored.map_or(scaled(380.0), |bounds| bounds.width)
+        .max(scaled(280.0)).min(area.width);
+    let height = stored.map_or(scaled(310.0), |bounds| bounds.height)
+        .max(scaled(210.0)).min(area.height);
+    let right = area.x + area.width as i32;
+    let bottom = area.y + area.height as i32;
+    let (x, y) = if let Some(bounds) = stored {
+        (bounds.x, bounds.y)
+    } else if let Some((x, y)) = cursor {
+        let gap = scaled(12.0) as i32;
+        let position = |point, end, size: u32| {
+            if point + gap + (size as i32) <= end {
+                point + gap
+            } else {
+                point - gap - size as i32
+            }
+        };
+        (position(x, right, width), position(y, bottom, height))
+    } else {
+        (area.x + (area.width - width) as i32 / 2, area.y + (area.height - height) as i32 / 2)
+    };
+    NoteBounds {
+        x: x.clamp(area.x, right - width as i32),
+        y: y.clamp(area.y, bottom - height as i32),
+        width,
+        height,
+    }
+}
+
+pub fn open_note_window(
+    app: &AppHandle,
+    note: &NoteRecord,
+    cursor: Option<(i32, i32)>,
+) -> Result<(), String> {
+    let show_and_focus = |win: &WebviewWindow, pinned| {
+        // 先由 Tauri 同步可见状态，置顶切换时 Windows 后端才会继续显示窗口。
+        win.show().map_err(|error| format!("显示便签窗口失败：{error}"))?;
+        if pinned {
+            focus_window_safely(win);
+        } else {
+            bring_normal_window_to_front(win);
+        }
+        Ok(())
+    };
+    let label = format!("{NOTE_PREFIX}{}", note.id);
+    if let Some(win) = app.get_webview_window(&label) {
+        return show_and_focus(&win, win.is_always_on_top().unwrap_or(note.pinned));
+    }
+
+    let monitors = app.available_monitors().unwrap_or_default();
+    let monitor_at = |(x, y)| {
+        monitors.iter().find(|monitor| {
+            let area = monitor.work_area();
+            x >= area.position.x && x < area.position.x + area.size.width as i32
+                && y >= area.position.y && y < area.position.y + area.size.height as i32
+        })
+    };
+    let restored = note.bounds.and_then(|bounds| {
+        monitor_at((bounds.x, bounds.y)).map(|monitor| (monitor, Some(bounds)))
+    });
+    let layout = restored
+        .or_else(|| cursor.and_then(monitor_at).map(|monitor| (monitor, None)))
+        .or_else(|| monitors.first().map(|monitor| (monitor, None)))
+        .map(|(monitor, stored)| {
+            let area = monitor.work_area();
+            place_note(NoteBounds {
+                x: area.position.x,
+                y: area.position.y,
+                width: area.size.width,
+                height: area.size.height,
+            }, monitor.scale_factor(), stored, cursor)
+        });
+
+    let theme = if app.state::<crate::AppState>().is_light_theme.load(Ordering::Acquire) {
+        "light"
+    } else {
+        "dark"
+    };
+    let _kicker = MainThreadPumpKicker::start();
+    let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("note.html?theme={theme}").into()))
+        .title("LiteKit 便签")
+        .inner_size(380.0, 310.0)
+        .min_inner_size(280.0, 210.0)
+        .visible(false)
+        .decorations(false)
+        .shadow(false)
+        .transparent(true)
+        .always_on_top(note.pinned)
+        .skip_taskbar(true)
+        .maximizable(false)
+        .disable_drag_drop_handler()
+        .build()
+        .map_err(|error| format!("创建便签窗口失败：{error}"))?;
+    drop(_kicker);
+    disable_dwm_transitions(&win);
+    disable_alt_menu_loop(app, &win);
+    if let Some(bounds) = layout {
+        let position = Position::Physical(PhysicalPosition::new(bounds.x, bounds.y));
+        let size = Size::Physical(PhysicalSize::new(bounds.width, bounds.height));
+        let _ = win.set_position(position);
+        let _ = win.set_size(size);
+        let _ = win.set_position(position);
+    }
+    show_and_focus(&win, note.pinned)
+}
 
 /// 拦截 Win32 `WM_SYSCOMMAND(SC_KEYMENU)`（保留 `Alt+Space` 系统菜单）：
 /// 当用户聚焦在 LiteKit 主界面时按 `Alt+A / Alt+S / Alt+L`，Windows `RegisterHotKey` 会吞掉字母键，
@@ -1373,6 +1488,19 @@ pub fn show_toast_popup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_placement_keeps_secondary_monitor_work_area_and_dpi() {
+        let area = NoteBounds { x: -1600, y: -120, width: 1600, height: 920 };
+        let fresh = place_note(area, 1.25, None, Some((-5, 798)));
+        assert_eq!(fresh.width, 475);
+        assert_eq!(fresh.height, 388);
+        assert!(fresh.x + (fresh.width as i32) < -5);
+        assert!(fresh.y + (fresh.height as i32) < 798);
+        let saved = NoteBounds { x: -15, y: 790, width: 430, height: 270 };
+        let restored = place_note(area, 1.0, Some(saved), None);
+        assert_eq!((restored.x, restored.y), (-430, 530));
+    }
 
     #[test]
     fn validates_window_visibility_across_monitors_and_disconnected_displays() {

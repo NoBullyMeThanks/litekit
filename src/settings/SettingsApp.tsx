@@ -33,6 +33,7 @@ import {
   Settings,
   Sparkles,
   Square,
+  StickyNote,
   Sun,
   Trash2,
   Video,
@@ -41,6 +42,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { FlipFlow, MasonryLayout } from '../shared/FluidLayout';
+import { NotesPanel } from '../notes/NotesPanel';
 import { ThemedSelect } from '../shared/ThemedSelect';
 import type {
   AppSettings,
@@ -64,7 +66,7 @@ import type {
   VadSensitivity,
 } from '../shared/types';
 
-type NavTab = 'toolbox' | 'models' | 'settings';
+type NavTab = 'toolbox' | 'notes' | 'models' | 'settings';
 type HotkeyField = keyof HotkeyConfig;
 type RunModeId = 'lightweight' | 'custom_ai' | 'offline' | 'performance';
 type HighlightTarget =
@@ -91,6 +93,7 @@ const DEFAULT_HOTKEYS: HotkeyConfig = {
   screenshot: 'Alt+A',
   recorder: 'Alt+V',
   dictionary: 'Alt+D',
+  note: 'Alt+N',
 };
 
 const HOTKEY_ITEMS: Array<{ field: HotkeyField; label: string }> = [
@@ -99,6 +102,7 @@ const HOTKEY_ITEMS: Array<{ field: HotkeyField; label: string }> = [
   { field: 'screenshot', label: '截图与识字' },
   { field: 'recorder', label: '轻量录屏 / 停止' },
   { field: 'dictionary', label: '划词查词 / 词典' },
+  { field: 'note', label: '新建桌面便签' },
 ];
 
 function formatTimer(sec: number): string {
@@ -168,6 +172,13 @@ function toolMeta(id: string) {
           'bg-gradient-to-br from-rose-50 to-rose-100/90 text-rose-600 ring-1 ring-inset ring-rose-600/12',
         accentDark: 'bg-rose-400/14 text-rose-400 ring-1 ring-inset ring-rose-400/25',
         tagline: '硬件加速 MP4 录屏与轻量 GIF 导出',
+      };
+    case 'sticky-notes':
+      return {
+        icon: StickyNote,
+        accentLight: 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-600/14',
+        accentDark: 'bg-amber-500/14 text-amber-300 ring-1 ring-inset ring-amber-500/15',
+        tagline: '本地保存文字、链接和图片',
       };
     case 'dictionary':
       return {
@@ -808,7 +819,8 @@ export function SettingsApp() {
       settings.hotkeys.toggle_click_through !== DEFAULT_HOTKEYS.toggle_click_through ||
       settings.hotkeys.screenshot !== DEFAULT_HOTKEYS.screenshot ||
       settings.hotkeys.recorder !== DEFAULT_HOTKEYS.recorder ||
-      (settings.hotkeys.dictionary || DEFAULT_HOTKEYS.dictionary) !== DEFAULT_HOTKEYS.dictionary);
+      (settings.hotkeys.dictionary || DEFAULT_HOTKEYS.dictionary) !== DEFAULT_HOTKEYS.dictionary ||
+      settings.hotkeys.note !== DEFAULT_HOTKEYS.note);
 
   if (!settings) {
     return <div className="h-full app-surface" />;
@@ -1191,6 +1203,7 @@ export function SettingsApp() {
         <nav className="flex flex-col gap-1 flex-1">
           {[
             { id: 'toolbox', label: '工具箱', icon: LayoutGrid },
+            { id: 'notes', label: '便签', icon: StickyNote },
             { id: 'models', label: '模型管理', icon: Cpu },
             { id: 'settings', label: '设置', icon: Settings },
           ].map((item) => {
@@ -1426,6 +1439,7 @@ export function SettingsApp() {
         </header>
 
         <main className="flex-1 min-w-0 overflow-y-auto px-6 pt-1 pb-6 space-y-6">
+          {tab === 'notes' && <NotesPanel />}
           {/* TAB 1: 工具箱（默认主页） */}
           {tab === 'toolbox' && (
             <div className="space-y-4 w-full">
@@ -1442,6 +1456,7 @@ export function SettingsApp() {
                     const isSubCard = mod.id === 'realtime-subtitle';
                     const isRecCard = mod.id === 'lightweight-recorder';
                     const isDictCard = mod.id === 'dictionary';
+                    const isNoteCard = mod.id === 'sticky-notes';
                     const runningHere =
                       (isSubCard && status.running) || (isRecCard && isRecordingActive);
 
@@ -1454,7 +1469,9 @@ export function SettingsApp() {
                             ? settings.hotkeys.recorder || 'Alt+V'
                             : isDictCard
                               ? settings.hotkeys.dictionary || 'Alt+D'
-                              : mod.default_hotkey;
+                              : isNoteCard
+                                ? settings.hotkeys.note
+                                : mod.default_hotkey;
 
                     const onLaunch = () => {
                       if (isSubCard) {
@@ -1477,6 +1494,8 @@ export function SettingsApp() {
                         invoke('open_dict_window_cmd', { initialQuery: null }).catch((err) =>
                           showToast('err', String(err)),
                         );
+                      } else if (isNoteCard) {
+                        invoke('note_create').catch((err) => showToast('err', String(err)));
                       }
                     };
 
