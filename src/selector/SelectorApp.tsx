@@ -35,7 +35,8 @@ import {
   annotationBounds,
   annotationHandles,
   clampBoundsToArea,
-  findTopAnnotationAt,
+  findTopAnnotationStrokeAt,
+  isInsideAnnotation,
   moveArrowEndpoint,
   nextAnnotationId,
   resizeBoundsByHandle,
@@ -602,6 +603,7 @@ export function SelectorApp() {
     if (ann) {
       pushHistory();
       setAnnotations((prev) => [...prev, ann]);
+      setSelectedAnnId(ann.id);
     }
     setTextInput(null);
   }, [buildPendingTextAnnotation, pushHistory]);
@@ -924,21 +926,22 @@ export function SelectorApp() {
 
     if (!inside) return;
 
+    // 任意工具下都先命中已有标注：按住线条即可直接拖动，不必先切换成选择工具
+    const hitAnn = pickAnnotationAt(x, y);
+    if (hitAnn) {
+      setSelectedAnnId(hitAnn.id);
+      dragModeRef.current = {
+        type: 'ann-move',
+        id: hitAnn.id,
+        startX: x,
+        startY: y,
+        orig: hitAnn,
+        pushed: false,
+      };
+      return;
+    }
+
     if (tool === 'select') {
-      // 优先命中已有标注：点中就选中并进入拖拽位移；点空白则维持原有的选区整体移动
-      const hit = findTopAnnotationAt(annotations, x, y);
-      if (hit) {
-        setSelectedAnnId(hit.id);
-        dragModeRef.current = {
-          type: 'ann-move',
-          id: hit.id,
-          startX: x,
-          startY: y,
-          orig: hit,
-          pushed: false,
-        };
-        return;
-      }
       setSelectedAnnId(null);
       dragModeRef.current = { type: 'move', startX: x, startY: y, orig: { ...selection } };
       return;
@@ -977,9 +980,9 @@ export function SelectorApp() {
           setHoverWin(hit);
         }
       }
-      // 选择工具下实时命中高亮，提示「这个对象可以点/可以拖」
-      if (selection && tool === 'select') {
-        const hovered = findTopAnnotationAt(annotations, x, y);
+      // 实时命中高亮：任意工具下，鼠标移到线条上就提示「这里可以直接拖」
+      if (selection) {
+        const hovered = pickAnnotationAt(x, y);
         const nextHover = hovered ? hovered.id : null;
         setHoverAnnId((cur) => (cur === nextHover ? cur : nextHover));
       } else {
@@ -1127,6 +1130,8 @@ export function SelectorApp() {
       if (valid) {
         pushHistory();
         setAnnotations((prev) => [...prev, draftAnn]);
+        // 画完立即选中：控制点直接出现，可马上拖动/缩放，无需切换工具
+        setSelectedAnnId(draftAnn.id);
       }
       setDraftAnn(null);
     }
@@ -1206,8 +1211,24 @@ export function SelectorApp() {
 
   // 切到绘制工具或撤掉选区时，清空标注选中态，避免残留控制点
   useEffect(() => {
-    if (tool !== 'select' || !selection) setSelectedAnnId(null);
+    if (!selection) setSelectedAnnId(null);
   }, [tool, selection]);
+
+  /**
+   * 命中已有标注：线条命中优先（任意工具下都成立），
+   * 已选中的对象额外允许从内部整块拖动，方便连续微调。
+   */
+  const pickAnnotationAt = useCallback(
+    (x: number, y: number): Annotation | null => {
+      if (!selection) return null;
+      const selected = selectedAnnId
+        ? annotations.find((a) => a.id === selectedAnnId)
+        : undefined;
+      if (selected && isInsideAnnotation(selected, x, y)) return selected;
+      return findTopAnnotationStrokeAt(annotations, x, y);
+    },
+    [annotations, selectedAnnId, selection],
+  );
 
   // 计算工具栏锚点位置：优先选区正下方，空间不足翻到上方，全屏时贴选区右下内侧
   const toolbarPos = (() => {
@@ -1288,7 +1309,7 @@ export function SelectorApp() {
           }
         }}
         className={`block w-full h-full ${
-          !selection || tool !== 'select' ? 'cursor-crosshair' : 'cursor-move'
+          hoverAnnId || (selection && tool === 'select') ? 'cursor-move' : 'cursor-crosshair'
         }`}
       />
 
@@ -1349,7 +1370,6 @@ export function SelectorApp() {
 
       {/* 选中标注：虚线外框 + 控制点；可反复拖动位移 / 缩放，直到满意 */}
       {selection &&
-        tool === 'select' &&
         !isCreating &&
         (() => {
           const selected = annotations.find((a) => a.id === selectedAnnId) ?? null;

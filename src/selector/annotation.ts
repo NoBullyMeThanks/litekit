@@ -153,6 +153,50 @@ export function findTopAnnotationAt(annotations: Annotation[], x: number, y: num
   return null;
 }
 
+/** 点到矩形四边的最近距离（点在内部时算到最近边的距离） */
+function distanceToRectBorder(r: Rect, x: number, y: number): number {
+  const outsideX = Math.max(r.x - x, 0, x - (r.x + r.w));
+  const outsideY = Math.max(r.y - y, 0, y - (r.y + r.h));
+  if (outsideX > 0 || outsideY > 0) return Math.hypot(outsideX, outsideY);
+  return Math.min(x - r.x, r.x + r.w - x, y - r.y, r.y + r.h - y);
+}
+
+/**
+ * 「描边」命中测试：只认线条本身，不认空心区域。
+ * 这样即使在绘制工具下，也不会因为点进一个空心矩形内部就误移动它，仍然可以继续画新标注。
+ */
+export function hitTestAnnotationStroke(ann: Annotation, x: number, y: number): boolean {
+  switch (ann.kind) {
+    case 'rect':
+      return distanceToRectBorder(annotationBounds(ann), x, y) <= Math.max(7, ann.width + 5);
+    case 'arrow':
+      return pointToSegmentDistance(x, y, ann.x1, ann.y1, ann.x2, ann.y2) <= Math.max(7, ann.width + 4);
+    case 'pen':
+      return polylineDistance(ann.points, x, y) <= Math.max(7, ann.width + 5);
+    case 'mosaic':
+      return polylineDistance(ann.points, x, y) <= Math.max(8, ann.brushSize / 2 + 2);
+    case 'text':
+      // 文字是实心对象，没有"描边"概念，按外框命中
+      return insideRect(annotationBounds(ann), x, y, 3);
+  }
+}
+
+export function findTopAnnotationStrokeAt(
+  annotations: Annotation[],
+  x: number,
+  y: number,
+): Annotation | null {
+  for (let i = annotations.length - 1; i >= 0; i -= 1) {
+    if (hitTestAnnotationStroke(annotations[i], x, y)) return annotations[i];
+  }
+  return null;
+}
+
+/** 点是否落在某个标注的外框内（已选中对象允许整块拖动时使用） */
+export function isInsideAnnotation(ann: Annotation, x: number, y: number): boolean {
+  return insideRect(annotationBounds(ann), x, y, 2);
+}
+
 export function translateAnnotation(ann: Annotation, dx: number, dy: number): Annotation {
   switch (ann.kind) {
     case 'rect':
