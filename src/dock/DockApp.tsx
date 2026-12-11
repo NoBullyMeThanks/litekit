@@ -11,6 +11,7 @@ import {
   Loader2,
   Maximize2,
   Moon,
+  Pipette,
   StickyNote,
   Sun,
   Video,
@@ -300,6 +301,20 @@ export function DockApp() {
               }`}
             />
             <span>{isRecording ? '停止' : '录屏'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              invoke('start_color_picker', { hideSettings: false }).catch((err) =>
+                invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
+              )
+            }
+            title={`屏幕取色器 (${settings?.hotkeys.color_picker || 'Alt+6'})`}
+            className={`${toolBtnLayout} ${btnBase}`}
+          >
+            <Pipette className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
+            <span>取色</span>
           </button>
         </div>
 

@@ -58,10 +58,10 @@ use crate::modules::recorder::commands::{
 };
 use crate::modules::recorder::pipeline::{RecorderHandle, RecorderStatusEvent, RecordingFormat};
 use crate::modules::screenshot::commands::{
-    cancel_screenshot, close_pin, copy_pin_image, copy_screenshot, copy_screenshot_pixels,
-    focus_selector_window, get_capture_image, get_capture_meta, get_pin_image, pin_screenshot,
-    report_selector_ready, save_pin_image, save_screenshot, start_screenshot,
-    start_screenshot_internal,
+    cancel_screenshot, close_pin, copy_clipboard_text, copy_pin_image, copy_screenshot,
+    copy_screenshot_pixels, focus_selector_window, get_capture_image, get_capture_meta,
+    get_pin_image, pin_screenshot, report_selector_ready, save_pin_image, save_screenshot,
+    start_color_picker, start_color_picker_internal, start_screenshot, start_screenshot_internal,
 };
 use crate::modules::subtitle::commands::{
     clear_subtitle_history, delete_model_package, get_latest_toast, get_model_packages,
@@ -124,6 +124,7 @@ pub fn reload_global_hotkeys(app: &tauri::AppHandle, hotkeys: &HotkeyConfig) -> 
         ("轻量录屏 / 停止", hotkeys.recorder.trim()),
         ("划词查词 / 词典", hotkeys.dictionary.trim()),
         ("新建桌面便签", hotkeys.note.trim()),
+        ("取色器", hotkeys.color_picker.trim()),
     ];
 
     // 1. 校验非空热键语法合法性及内部冲突
@@ -238,6 +239,18 @@ pub fn reload_global_hotkeys(app: &tauri::AppHandle, hotkeys: &HotkeyConfig) -> 
                 if let Err(error) = note_create(handle.clone()).await {
                     show_toast_popup(&handle, "err", error, 3200);
                 }
+            });
+        }),
+    ));
+
+    record_res(register(
+        hotkeys.color_picker.trim(),
+        "取色器",
+        Box::new(|app| {
+            cancel_active_menu_mode(app);
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = start_color_picker_internal(&handle, false).await;
             });
         }),
     ));
@@ -399,6 +412,8 @@ pub fn run() {
             open_settings_window,
             settings_window_ready,
             start_screenshot,
+            start_color_picker,
+            copy_clipboard_text,
             get_capture_meta,
             get_capture_image,
             report_selector_ready,

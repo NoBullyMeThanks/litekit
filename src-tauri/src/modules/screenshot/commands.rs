@@ -198,6 +198,28 @@ pub async fn start_screenshot(
     start_screenshot_internal(&app, hide_settings.unwrap_or(false)).await
 }
 
+/// 取色器：复用「冻结全屏抓屏 + 每屏一个全屏窗口」的既有管线，只把页面换成 picker。
+pub async fn start_color_picker_internal(
+    app: &AppHandle,
+    hide_settings: bool,
+) -> Result<(), String> {
+    start_selector_with_mode(app, hide_settings, "picker").await
+}
+
+#[tauri::command]
+pub async fn start_color_picker(
+    app: AppHandle,
+    hide_settings: Option<bool>,
+) -> Result<(), String> {
+    start_color_picker_internal(&app, hide_settings.unwrap_or(false)).await
+}
+
+/// 把取到的色值（或其他文本）写入系统剪贴板。
+#[tauri::command]
+pub fn copy_clipboard_text(text: String) -> Result<(), String> {
+    crate::core::capture::copy_text_to_clipboard(&text)
+}
+
 #[tauri::command]
 pub async fn get_capture_meta(
     state: State<'_, AppState>,

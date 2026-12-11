@@ -11,8 +11,10 @@ import {
   Download,
   Grid2x2,
   Maximize2,
+  MousePointer2,
   Pencil,
   Pin,
+  Redo2,
   ScanText,
   Square,
   StickyNote,
@@ -29,21 +31,24 @@ import type {
   DetectedWindowRect,
   RecordingFormat,
 } from '../shared/types';
+import {
+  annotationBounds,
+  annotationHandles,
+  clampBoundsToArea,
+  findTopAnnotationAt,
+  moveArrowEndpoint,
+  nextAnnotationId,
+  resizeBoundsByHandle,
+  restyleAnnotation,
+  scaleAnnotation,
+  translateAnnotation,
+  type Annotation,
+  type HandleId,
+  type Point,
+  type Rect,
+} from './annotation';
 
 type DrawTool = 'select' | 'rect' | 'arrow' | 'pen' | 'mosaic' | 'text';
-type HandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
-
-interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-interface Point {
-  x: number;
-  y: number;
-}
 
 interface FloatingTip {
   label: string;
@@ -52,13 +57,6 @@ interface FloatingTip {
   top: number;
   bottom: number;
 }
-
-type Annotation =
-  | { kind: 'rect'; x: number; y: number; w: number; h: number; color: string; width: number }
-  | { kind: 'arrow'; x1: number; y1: number; x2: number; y2: number; color: string; width: number }
-  | { kind: 'pen'; points: Point[]; color: string; width: number }
-  | { kind: 'mosaic'; points: Point[]; brushSize: number }
-  | { kind: 'text'; x: number; y: number; text: string; color: string; fontSize: number };
 
 const COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#38bdf8', '#ffffff'];
 const STROKE_WIDTHS = [2, 4, 7];
@@ -280,6 +278,41 @@ export function SelectorApp() {
   }, [selection, isCreating]);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [draftAnn, setDraftAnn] = useState<Annotation | null>(null);
+  // 标注二次编辑：当前选中对象 + 悬停高亮对象 + 撤销/重做快照栈
+  const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
+  const [hoverAnnId, setHoverAnnId] = useState<string | null>(null);
+  const historyRef = useRef<Annotation[][]>([]);
+  const futureRef = useRef<Annotation[][]>([]);
+  const [historyLen, setHistoryLen] = useState(0);
+  const [futureLen, setFutureLen] = useState(0);
+
+  const pushHistory = useCallback(() => {
+    historyRef.current.push([...annotations]);
+    if (historyRef.current.length > 80) historyRef.current.shift();
+    futureRef.current = [];
+    setHistoryLen(historyRef.current.length);
+    setFutureLen(0);
+  }, [annotations]);
+
+  const undoAnnotations = useCallback(() => {
+    const previous = historyRef.current.pop();
+    if (!previous) return;
+    futureRef.current.push([...annotations]);
+    setAnnotations(previous);
+    setSelectedAnnId(null);
+    setHistoryLen(historyRef.current.length);
+    setFutureLen(futureRef.current.length);
+  }, [annotations]);
+
+  const redoAnnotations = useCallback(() => {
+    const next = futureRef.current.pop();
+    if (!next) return;
+    historyRef.current.push([...annotations]);
+    setAnnotations(next);
+    setSelectedAnnId(null);
+    setHistoryLen(historyRef.current.length);
+    setFutureLen(futureRef.current.length);
+  }, [annotations]);
   const [textInput, setTextInput] = useState<{ x: number; y: number; value: string } | null>(null);
   const [recFormat, setRecFormat] = useState<RecordingFormat>('mp4');
   const [recAudio, setRecAudio] = useState(true);
@@ -298,6 +331,19 @@ export function SelectorApp() {
     | { type: 'move'; startX: number; startY: number; orig: Rect }
     | { type: 'resize'; handle: HandleId; startX: number; startY: number; orig: Rect }
     | { type: 'draw'; startX: number; startY: number }
+    // 以下三种为「已画好的标注」的二次编辑手势
+    | { type: 'ann-move'; id: string; startX: number; startY: number; orig: Annotation; pushed: boolean }
+    | {
+        type: 'ann-scale';
+        id: string;
+        handle: HandleId;
+        startX: number;
+        startY: number;
+        orig: Annotation;
+        origBounds: Rect;
+        pushed: boolean;
+      }
+    | { type: 'ann-point'; id: string; which: 'start' | 'end'; orig: Annotation; pushed: boolean }
   >({ type: 'none' });
 
   const findHoverWindowAtPhys = useCallback(
@@ -541,6 +587,7 @@ export function SelectorApp() {
     const val = textInput.value.trim();
     if (!val) return null;
     return {
+      id: nextAnnotationId(),
       kind: 'text',
       x: textInput.x,
       y: textInput.y,
@@ -553,10 +600,11 @@ export function SelectorApp() {
   const commitTextInput = useCallback(() => {
     const ann = buildPendingTextAnnotation();
     if (ann) {
+      pushHistory();
       setAnnotations((prev) => [...prev, ann]);
     }
     setTextInput(null);
-  }, [buildPendingTextAnnotation]);
+  }, [buildPendingTextAnnotation, pushHistory]);
 
   const getSelectedImage = useCallback(() => {
     const bitmap = bitmapRef.current;
@@ -758,7 +806,16 @@ export function SelectorApp() {
       }
       if (e.key === 'Escape') {
         e.preventDefault();
-        invoke('cancel_screenshot').catch(() => {});
+        if (selectedAnnId) {
+          setSelectedAnnId(null);
+        } else {
+          invoke('cancel_screenshot').catch(() => {});
+        }
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnId) {
+        e.preventDefault();
+        pushHistory();
+        setAnnotations((prev) => prev.filter((a) => a.id !== selectedAnnId));
+        setSelectedAnnId(null);
       } else if (e.key === 'Enter' && selection) {
         e.preventDefault();
         if (selectorMode === 'record') {
@@ -786,9 +843,15 @@ export function SelectorApp() {
       ) {
         e.preventDefault();
         handlePin();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
-        setAnnotations((prev) => prev.slice(0, -1));
+        undoAnnotations();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))
+      ) {
+        e.preventDefault();
+        redoAnnotations();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selection) {
         e.preventDefault();
         handleCopy();
@@ -803,6 +866,10 @@ export function SelectorApp() {
     textInput,
     selection,
     selectorMode,
+    selectedAnnId,
+    pushHistory,
+    undoAnnotations,
+    redoAnnotations,
     handleCopy,
     handlePin,
     handleSave,
@@ -858,6 +925,21 @@ export function SelectorApp() {
     if (!inside) return;
 
     if (tool === 'select') {
+      // 优先命中已有标注：点中就选中并进入拖拽位移；点空白则维持原有的选区整体移动
+      const hit = findTopAnnotationAt(annotations, x, y);
+      if (hit) {
+        setSelectedAnnId(hit.id);
+        dragModeRef.current = {
+          type: 'ann-move',
+          id: hit.id,
+          startX: x,
+          startY: y,
+          orig: hit,
+          pushed: false,
+        };
+        return;
+      }
+      setSelectedAnnId(null);
       dragModeRef.current = { type: 'move', startX: x, startY: y, orig: { ...selection } };
       return;
     }
@@ -870,14 +952,15 @@ export function SelectorApp() {
     }
 
     dragModeRef.current = { type: 'draw', startX: x, startY: y };
+    setSelectedAnnId(null);
     if (tool === 'rect') {
-      setDraftAnn({ kind: 'rect', x, y, w: 0, h: 0, color, width: strokeWidth });
+      setDraftAnn({ id: nextAnnotationId(), kind: 'rect', x, y, w: 0, h: 0, color, width: strokeWidth });
     } else if (tool === 'arrow') {
-      setDraftAnn({ kind: 'arrow', x1: x, y1: y, x2: x, y2: y, color, width: strokeWidth });
+      setDraftAnn({ id: nextAnnotationId(), kind: 'arrow', x1: x, y1: y, x2: x, y2: y, color, width: strokeWidth });
     } else if (tool === 'pen') {
-      setDraftAnn({ kind: 'pen', points: [{ x, y }], color, width: strokeWidth });
+      setDraftAnn({ id: nextAnnotationId(), kind: 'pen', points: [{ x, y }], color, width: strokeWidth });
     } else if (tool === 'mosaic') {
-      setDraftAnn({ kind: 'mosaic', points: [{ x, y }], brushSize: strokeWidth * 5 + 8 });
+      setDraftAnn({ id: nextAnnotationId(), kind: 'mosaic', points: [{ x, y }], brushSize: strokeWidth * 5 + 8 });
     }
   };
 
@@ -893,6 +976,14 @@ export function SelectorApp() {
           hoverWinRef.current = hit;
           setHoverWin(hit);
         }
+      }
+      // 选择工具下实时命中高亮，提示「这个对象可以点/可以拖」
+      if (selection && tool === 'select') {
+        const hovered = findTopAnnotationAt(annotations, x, y);
+        const nextHover = hovered ? hovered.id : null;
+        setHoverAnnId((cur) => (cur === nextHover ? cur : nextHover));
+      } else {
+        setHoverAnnId((cur) => (cur === null ? cur : null));
       }
       return;
     }
@@ -933,6 +1024,53 @@ export function SelectorApp() {
       if (handle.includes('s')) bottom += dy;
 
       setSelection(clampRect(normalizeRect(left, top, right, bottom), vw, vh));
+    } else if (mode.type === 'ann-move') {
+      if (!selection) return;
+      if (!mode.pushed) {
+        pushHistory();
+        mode.pushed = true;
+      }
+      const origBounds = annotationBounds(mode.orig);
+      const target = clampBoundsToArea(
+        {
+          x: origBounds.x + (x - mode.startX),
+          y: origBounds.y + (y - mode.startY),
+          w: origBounds.w,
+          h: origBounds.h,
+        },
+        selection,
+      );
+      const dx = target.x - origBounds.x;
+      const dy = target.y - origBounds.y;
+      setAnnotations((prev) =>
+        prev.map((a) => (a.id === mode.id ? translateAnnotation(mode.orig, dx, dy) : a)),
+      );
+    } else if (mode.type === 'ann-scale') {
+      if (!selection) return;
+      if (!mode.pushed) {
+        pushHistory();
+        mode.pushed = true;
+      }
+      const target = clampBoundsToArea(
+        resizeBoundsByHandle(mode.origBounds, mode.handle, x - mode.startX, y - mode.startY),
+        selection,
+      );
+      setAnnotations((prev) =>
+        prev.map((a) =>
+          a.id === mode.id ? scaleAnnotation(mode.orig, mode.origBounds, target) : a,
+        ),
+      );
+    } else if (mode.type === 'ann-point') {
+      if (!mode.pushed) {
+        pushHistory();
+        mode.pushed = true;
+      }
+      const arrow = mode.orig as Extract<Annotation, { kind: 'arrow' }>;
+      setAnnotations((prev) =>
+        prev.map((a) =>
+          a.id === mode.id ? moveArrowEndpoint(arrow, mode.which, x, y) : a,
+        ),
+      );
     } else if (mode.type === 'draw') {
       setDraftAnn((prev) => {
         if (!prev) return null;
@@ -987,6 +1125,7 @@ export function SelectorApp() {
               ? draftAnn.points.length >= 2
               : true;
       if (valid) {
+        pushHistory();
         setAnnotations((prev) => [...prev, draftAnn]);
       }
       setDraftAnn(null);
@@ -1026,6 +1165,50 @@ export function SelectorApp() {
     };
   };
 
+  // 标注控制点：矩形/画笔/马赛克/文字按外框缩放，箭头两端各拖一个端点
+  const startAnnotationHandle = (ann: Annotation, handle: HandleId) => (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (ann.kind === 'arrow') {
+      dragModeRef.current = {
+        type: 'ann-point',
+        id: ann.id,
+        which: handle === 'nw' ? 'start' : 'end',
+        orig: ann,
+        pushed: false,
+      };
+      return;
+    }
+    dragModeRef.current = {
+      type: 'ann-scale',
+      id: ann.id,
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      orig: ann,
+      origBounds: annotationBounds(ann),
+      pushed: false,
+    };
+  };
+
+  // 选中标注后点颜色/粗细 = 直接修改该对象；未选中时只更新后续新标注的默认样式
+  const applyStyleToSelection = useCallback(
+    (nextColor: string, nextWidth: number) => {
+      if (!selectedAnnId) return;
+      pushHistory();
+      setAnnotations((prev) =>
+        prev.map((a) => (a.id === selectedAnnId ? restyleAnnotation(a, nextColor, nextWidth) : a)),
+      );
+    },
+    [selectedAnnId, pushHistory],
+  );
+
+  // 切到绘制工具或撤掉选区时，清空标注选中态，避免残留控制点
+  useEffect(() => {
+    if (tool !== 'select' || !selection) setSelectedAnnId(null);
+  }, [tool, selection]);
+
   // 计算工具栏锚点位置：优先选区正下方，空间不足翻到上方，全屏时贴选区右下内侧
   const toolbarPos = (() => {
     if (!selection || isCreating) return null;
@@ -1034,9 +1217,9 @@ export function SelectorApp() {
         ? recFormat === 'mp4'
           ? 326
           : 256
-        : tool !== 'select'
-          ? 636
-          : 504;
+        : tool !== 'select' || selectedAnnId
+          ? 704
+          : 572;
     const tbH = 44;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -1163,6 +1346,43 @@ export function SelectorApp() {
           ))}
         </>
       )}
+
+      {/* 选中标注：虚线外框 + 控制点；可反复拖动位移 / 缩放，直到满意 */}
+      {selection &&
+        tool === 'select' &&
+        !isCreating &&
+        (() => {
+          const selected = annotations.find((a) => a.id === selectedAnnId) ?? null;
+          const hovered =
+            !selected && hoverAnnId ? annotations.find((a) => a.id === hoverAnnId) ?? null : null;
+          const target = selected ?? hovered;
+          if (!target) return null;
+          const box = annotationBounds(target);
+          return (
+            <>
+              <div
+                className={`fixed z-20 pointer-events-none ${
+                  selected ? 'border border-dashed border-white/95' : 'border border-white/45'
+                }`}
+                style={{
+                  left: box.x,
+                  top: box.y,
+                  width: Math.max(1, box.w),
+                  height: Math.max(1, box.h),
+                }}
+              />
+              {selected &&
+                annotationHandles(selected).map((handle) => (
+                  <div
+                    key={handle.id}
+                    onMouseDown={startAnnotationHandle(selected, handle.id)}
+                    className={`fixed z-20 w-2.5 h-2.5 -ml-1.5 -mt-1.5 rounded-[2px] bg-white border border-black/70 shadow-[0_0_0_1px_rgba(255,255,255,0.85)] ${handle.cursor}`}
+                    style={{ left: handle.x, top: handle.y }}
+                  />
+                ))}
+            </>
+          );
+        })()}
 
       {/* 行内文字标注输入框（兼容中文输入法，回车或点外部提交） */}
       {textInput && (
@@ -1303,6 +1523,7 @@ export function SelectorApp() {
         >
           {(
             [
+              ['select', MousePointer2, '选择 / 编辑标注'],
               ['rect', Square, '矩形'],
               ['arrow', ArrowUpRight, '箭头'],
               ['pen', Pencil, '画笔'],
@@ -1327,8 +1548,8 @@ export function SelectorApp() {
             </button>
           ))}
 
-          {/* 颜色与粗细紧凑选项 */}
-          {tool !== 'select' && (
+          {/* 颜色与粗细紧凑选项（绘制新标注，或选中已有标注后直接改它） */}
+          {(tool !== 'select' || selectedAnnId) && (
             <>
               <div className="w-px h-4 bg-white/15 mx-0.5" />
               {tool !== 'mosaic' && (
@@ -1336,7 +1557,10 @@ export function SelectorApp() {
                   {COLORS.map((c) => (
                     <button
                       key={c}
-                      onClick={() => setColor(c)}
+                      onClick={() => {
+                        setColor(c);
+                        applyStyleToSelection(c, strokeWidth);
+                      }}
                       className={`w-3.5 h-3.5 rounded-full cursor-pointer transition ${
                         color === c ? 'ring-2 ring-white scale-110' : 'opacity-75 hover:opacity-100'
                       }`}
@@ -1350,7 +1574,10 @@ export function SelectorApp() {
                 {STROKE_WIDTHS.map((w) => (
                   <button
                     key={w}
-                    onClick={() => setStrokeWidth(w)}
+                    onClick={() => {
+                      setStrokeWidth(w);
+                      applyStyleToSelection(color, w);
+                    }}
                     className={`w-4 h-4 rounded flex items-center justify-center cursor-pointer ${
                       strokeWidth === w ? 'bg-white/20' : 'hover:bg-white/10'
                     }`}
@@ -1370,11 +1597,21 @@ export function SelectorApp() {
 
           <span className="inline-flex" {...tipBind('撤销', 'Ctrl+Z')}>
             <button
-              disabled={annotations.length === 0}
-              onClick={() => setAnnotations((prev) => prev.slice(0, -1))}
+              disabled={historyLen === 0}
+              onClick={undoAnnotations}
               className="p-1.5 rounded-lg text-zinc-300 hover:bg-white/10 disabled:opacity-30 cursor-pointer"
             >
               <Undo2 className="w-4 h-4" />
+            </button>
+          </span>
+
+          <span className="inline-flex" {...tipBind('重做', 'Ctrl+Y')}>
+            <button
+              disabled={futureLen === 0}
+              onClick={redoAnnotations}
+              className="p-1.5 rounded-lg text-zinc-300 hover:bg-white/10 disabled:opacity-30 cursor-pointer"
+            >
+              <Redo2 className="w-4 h-4" />
             </button>
           </span>
 

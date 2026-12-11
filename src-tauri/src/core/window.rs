@@ -931,14 +931,16 @@ pub fn open_selector_window(
 ) -> Result<(), String> {
     let label = selector_label(session_id, meta.monitor_idx);
     let active_flag = if meta.is_cursor_monitor { 1 } else { 0 };
+    // 取色器与截图共用同一套全屏冻结抓屏管线，仅页面不同（取色页只取像素、不画标注）
+    let page = if mode == "picker" { "picker.html" } else { "selector.html" };
     let url = format!(
-        "selector.html?sid={session_id}&mid={}&active={active_flag}&mode={mode}&t={trigger_ms}",
+        "{page}?sid={session_id}&mid={}&active={active_flag}&mode={mode}&t={trigger_ms}",
         meta.monitor_idx
     );
 
     let _kicker = MainThreadPumpKicker::start();
     let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
-        .title("LiteKit 截图")
+        .title(if mode == "picker" { "LiteKit 取色" } else { "LiteKit 截图" })
         .visible(false)
         .decorations(false)
         .shadow(false)

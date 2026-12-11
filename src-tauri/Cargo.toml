@@ -1,6 +1,6 @@
 [package]
 name = "litekit"
-version = "2.0.1"
+version = "2.1.0"
 description = "Lightweight 100% local real-time video subtitle translator and modular desktop toolbox"
 authors = ["LiteKit"]
 edition = "2021"

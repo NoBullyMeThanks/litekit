@@ -9,10 +9,10 @@ use tokio::sync::Notify;
 use crate::core::capture::get_cursor_pos;
 use crate::core::window::DOCK_LABEL;
 
-pub const DOCK_H_WIDTH: f64 = 424.0;
+pub const DOCK_H_WIDTH: f64 = 478.0;
 pub const DOCK_H_HEIGHT: f64 = 42.0;
 pub const DOCK_V_WIDTH: f64 = 56.0;
-pub const DOCK_V_HEIGHT: f64 = 324.0;
+pub const DOCK_V_HEIGHT: f64 = 360.0;
 
 const SNAP_WINDOW_MARGIN_LOGICAL: f64 = 18.0;
 const SNAP_CURSOR_MARGIN_LOGICAL: f64 = 12.0;

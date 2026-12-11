@@ -46,6 +46,7 @@ export default defineConfig({
         overlay: resolve(__dirname, 'overlay.html'),
         settings: resolve(__dirname, 'settings.html'),
         selector: resolve(__dirname, 'selector.html'),
+        picker: resolve(__dirname, 'picker.html'),
         pin: resolve(__dirname, 'pin.html'),
         ocrResult: resolve(__dirname, 'ocr-result.html'),
         dict: resolve(__dirname, 'dict.html'),

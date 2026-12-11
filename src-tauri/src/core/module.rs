@@ -18,7 +18,7 @@ pub struct ToolDescriptor {
     pub shared_engines: Vec<String>,
 }
 
-/// 有默认快捷键的工具按 Alt+1~5 展示（截图 / 便签 / 词典 / 字幕 / 录屏），其后是文件互传。
+/// 有默认快捷键的工具按 Alt+1~6 展示（截图 / 便签 / 词典 / 字幕 / 录屏 / 取色），其后是文件互传。
 pub fn builtin_toolbox_descriptors() -> Vec<ToolDescriptor> {
     vec![
         ToolDescriptor {
@@ -62,6 +62,15 @@ pub fn builtin_toolbox_descriptors() -> Vec<ToolDescriptor> {
             name: "轻量录屏".into(),
             description: "区域录屏导出 MP4 / GIF".into(),
             default_hotkey: Some("Alt+5".into()),
+            phase: "已就绪".into(),
+            availability: ModuleAvailability::Active,
+            shared_engines: vec![],
+        },
+        ToolDescriptor {
+            id: "color-picker".into(),
+            name: "取色器".into(),
+            description: "点取屏幕任意位置，读取 RGB 与十六进制色值".into(),
+            default_hotkey: Some("Alt+6".into()),
             phase: "已就绪".into(),
             availability: ModuleAvailability::Active,
             shared_engines: vec![],

@@ -83,6 +83,8 @@ pub struct HotkeyConfig {
     pub dictionary: String,
     #[serde(default = "default_note_hotkey")]
     pub note: String,
+    #[serde(default = "default_color_picker_hotkey")]
+    pub color_picker: String,
 }
 
 fn default_screenshot_hotkey() -> String {
@@ -101,6 +103,10 @@ fn default_note_hotkey() -> String {
     "Alt+2".into()
 }
 
+fn default_color_picker_hotkey() -> String {
+    "Alt+6".into()
+}
+
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
@@ -110,6 +116,7 @@ impl Default for HotkeyConfig {
             recorder: default_recorder_hotkey(),
             dictionary: default_dictionary_hotkey(),
             note: default_note_hotkey(),
+            color_picker: default_color_picker_hotkey(),
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -16,6 +16,8 @@ import tileDict from '../assets/tools/dict.png';
 import tileDictDark from '../assets/tools/dict-dark.png';
 import tileNote from '../assets/tools/note.png';
 import tileNoteDark from '../assets/tools/note-dark.png';
+import tilePicker from '../assets/tools/picker.png';
+import tilePickerDark from '../assets/tools/picker-dark.png';
 import tileRecorder from '../assets/tools/recorder.png';
 import tileRecorderDark from '../assets/tools/recorder-dark.png';
 import tileTransfer from '../assets/tools/transfer.png';
@@ -103,6 +105,7 @@ const DEFAULT_HOTKEYS: HotkeyConfig = {
   recorder: 'Alt+5',
   dictionary: 'Alt+3',
   note: 'Alt+2',
+  color_picker: 'Alt+6',
 };
 
 const HOTKEY_ITEMS: Array<{ field: HotkeyField; label: string }> = [
@@ -111,6 +114,7 @@ const HOTKEY_ITEMS: Array<{ field: HotkeyField; label: string }> = [
   { field: 'dictionary', label: '划词查词 / 词典' },
   { field: 'toggle_subtitle', label: '开启 / 停止实时字幕' },
   { field: 'recorder', label: '轻量录屏 / 停止' },
+  { field: 'color_picker', label: '屏幕取色器' },
   { field: 'toggle_click_through', label: '切换字幕鼠标穿透' },
 ];
 
@@ -163,6 +167,7 @@ const TOOL_TILES: Record<string, { light: string; dark: string }> = {
   dictionary: { light: tileDict, dark: tileDictDark },
   'sticky-notes': { light: tileNote, dark: tileNoteDark },
   'lightweight-recorder': { light: tileRecorder, dark: tileRecorderDark },
+  'color-picker': { light: tilePicker, dark: tilePickerDark },
   'file-transfer': { light: tileTransfer, dark: tileTransferDark },
 };
 
@@ -172,6 +177,7 @@ const TOOL_TAGLINES: Record<string, string> = {
   dictionary: '划词查词、音标发音、双语例句',
   'sticky-notes': '本地保存文字、链接和图片',
   'lightweight-recorder': '硬件加速 MP4 录屏与轻量 GIF 导出',
+  'color-picker': '点取屏幕任意位置，读取 RGB 与十六进制',
   'file-transfer': '手机扫码，双向传输原文件',
 };
 
@@ -815,7 +821,9 @@ export function SettingsApp() {
       settings.hotkeys.screenshot !== DEFAULT_HOTKEYS.screenshot ||
       settings.hotkeys.recorder !== DEFAULT_HOTKEYS.recorder ||
       (settings.hotkeys.dictionary || DEFAULT_HOTKEYS.dictionary) !== DEFAULT_HOTKEYS.dictionary ||
-      settings.hotkeys.note !== DEFAULT_HOTKEYS.note);
+      settings.hotkeys.note !== DEFAULT_HOTKEYS.note ||
+      (settings.hotkeys.color_picker || DEFAULT_HOTKEYS.color_picker) !==
+        DEFAULT_HOTKEYS.color_picker);
 
   if (!settings) {
     return <div className="h-full app-surface" />;
@@ -1408,11 +1416,13 @@ export function SettingsApp() {
                           ? settings.hotkeys.screenshot || 'Alt+1'
                           : mod.id === 'lightweight-recorder'
                             ? settings.hotkeys.recorder || 'Alt+5'
-                            : isDictCard
-                              ? settings.hotkeys.dictionary || 'Alt+3'
-                              : isNoteCard
-                                ? settings.hotkeys.note
-                                : mod.default_hotkey;
+                            : mod.id === 'color-picker'
+                              ? settings.hotkeys.color_picker || 'Alt+6'
+                              : isDictCard
+                                ? settings.hotkeys.dictionary || 'Alt+3'
+                                : isNoteCard
+                                  ? settings.hotkeys.note
+                                  : mod.default_hotkey;
 
                     const onLaunch = () => {
                       if (isSubCard) {
@@ -1437,6 +1447,10 @@ export function SettingsApp() {
                         );
                       } else if (isNoteCard) {
                         invoke('note_create').catch((err) => showToast('err', String(err)));
+                      } else if (mod.id === 'color-picker') {
+                        invoke('start_color_picker', { hideSettings: true }).catch((err) =>
+                          showToast('err', String(err)),
+                        );
                       } else if (mod.id === 'file-transfer') {
                         invoke('open_transfer_window').catch((err) => showToast('err', String(err)));
                       }
