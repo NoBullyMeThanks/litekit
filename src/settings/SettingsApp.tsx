@@ -97,19 +97,19 @@ const DEFAULT_RECORDER: RecorderSettingsConfig = {
 };
 
 const DEFAULT_HOTKEYS: HotkeyConfig = {
-  toggle_subtitle: 'Alt+1',
+  toggle_subtitle: 'Alt+4',
   toggle_click_through: 'Alt+L',
-  screenshot: 'Alt+2',
+  screenshot: 'Alt+1',
   recorder: 'Alt+5',
   dictionary: 'Alt+3',
-  note: 'Alt+4',
+  note: 'Alt+2',
 };
 
 const HOTKEY_ITEMS: Array<{ field: HotkeyField; label: string }> = [
-  { field: 'toggle_subtitle', label: '开启 / 停止实时字幕' },
   { field: 'screenshot', label: '截图与识字' },
-  { field: 'dictionary', label: '划词查词 / 词典' },
   { field: 'note', label: '新建桌面便签' },
+  { field: 'dictionary', label: '划词查词 / 词典' },
+  { field: 'toggle_subtitle', label: '开启 / 停止实时字幕' },
   { field: 'recorder', label: '轻量录屏 / 停止' },
   { field: 'toggle_click_through', label: '切换字幕鼠标穿透' },
 ];
@@ -1405,7 +1405,7 @@ export function SettingsApp() {
                       mod.id === 'realtime-subtitle'
                         ? settings.hotkeys.toggle_subtitle
                         : mod.id === 'screenshot-annotate'
-                          ? settings.hotkeys.screenshot || 'Alt+2'
+                          ? settings.hotkeys.screenshot || 'Alt+1'
                           : mod.id === 'lightweight-recorder'
                             ? settings.hotkeys.recorder || 'Alt+5'
                             : isDictCard

@@ -18,22 +18,22 @@ pub struct ToolDescriptor {
     pub shared_engines: Vec<String>,
 }
 
-/// 有默认快捷键的工具按 Alt+1~5 展示，其后是文件互传。
+/// 有默认快捷键的工具按 Alt+1~5 展示（截图 / 便签 / 词典 / 字幕 / 录屏），其后是文件互传。
 pub fn builtin_toolbox_descriptors() -> Vec<ToolDescriptor> {
     vec![
         ToolDescriptor {
-            id: "realtime-subtitle".into(),
-            name: "实时字幕".into(),
-            description: "系统声音实时转双语字幕".into(),
+            id: "screenshot-annotate".into(),
+            name: "截图与识字".into(),
+            description: "框选截图、标注贴图、识字翻译与硬字幕追踪".into(),
             default_hotkey: Some("Alt+1".into()),
             phase: "已就绪".into(),
             availability: ModuleAvailability::Active,
             shared_engines: vec![],
         },
         ToolDescriptor {
-            id: "screenshot-annotate".into(),
-            name: "截图与识字".into(),
-            description: "框选截图、标注贴图、识字翻译与硬字幕追踪".into(),
+            id: "sticky-notes".into(),
+            name: "桌面便签".into(),
+            description: "在鼠标旁记下文字、链接与图片".into(),
             default_hotkey: Some("Alt+2".into()),
             phase: "已就绪".into(),
             availability: ModuleAvailability::Active,
@@ -49,9 +49,9 @@ pub fn builtin_toolbox_descriptors() -> Vec<ToolDescriptor> {
             shared_engines: vec![],
         },
         ToolDescriptor {
-            id: "sticky-notes".into(),
-            name: "桌面便签".into(),
-            description: "在鼠标旁记下文字、链接与图片".into(),
+            id: "realtime-subtitle".into(),
+            name: "实时字幕".into(),
+            description: "系统声音实时转双语字幕".into(),
             default_hotkey: Some("Alt+4".into()),
             phase: "已就绪".into(),
             availability: ModuleAvailability::Active,

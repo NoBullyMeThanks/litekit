@@ -344,7 +344,7 @@ export function OverlayApp() {
             <button
               onClick={() => invoke('stop_subtitle')}
               className="p-1 rounded-md hover:bg-white/15 text-zinc-300 cursor-pointer"
-              title="停止实时字幕 (Alt+1)"
+              title="停止实时字幕 (Alt+4)"
             >
               <Square className="w-3 h-3 fill-current" />
             </button>

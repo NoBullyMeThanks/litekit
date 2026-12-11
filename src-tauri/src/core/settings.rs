@@ -86,7 +86,7 @@ pub struct HotkeyConfig {
 }
 
 fn default_screenshot_hotkey() -> String {
-    "Alt+2".into()
+    "Alt+1".into()
 }
 
 fn default_recorder_hotkey() -> String {
@@ -98,13 +98,13 @@ fn default_dictionary_hotkey() -> String {
 }
 
 fn default_note_hotkey() -> String {
-    "Alt+4".into()
+    "Alt+2".into()
 }
 
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
-            toggle_subtitle: "Alt+1".into(),
+            toggle_subtitle: "Alt+4".into(),
             toggle_click_through: "Alt+L".into(),
             screenshot: default_screenshot_hotkey(),
             recorder: default_recorder_hotkey(),
@@ -281,6 +281,9 @@ pub struct AppSettings {
     /// 标记是否已把旧版深色界面迁移到黑白浅色主题（仅首次升级触发一次，之后完全尊重用户手动切换）
     #[serde(default)]
     pub mono_theme_migrated_v6: bool,
+    /// 标记是否已把 Alt+1~5 的旧顺序（字幕/截图/词典/便签/录屏）迁移为工具箱新顺序（截图/便签/词典/字幕/录屏）
+    #[serde(default)]
+    pub hotkeys_migrated_v7: bool,
 }
 
 fn default_source_lang() -> String {
@@ -309,6 +312,7 @@ impl Default for AppSettings {
             custom_api_cleared_v4: true,
             hotkeys_migrated_v5: true,
             mono_theme_migrated_v6: true,
+            hotkeys_migrated_v7: true,
         }
     }
 }
@@ -499,7 +503,7 @@ pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
                 s.custom_api_cleared_v4 = true;
                 dirty = true;
             }
-            // 工具箱顺序调整为 Alt+1~5：仅当用户仍保持旧默认快捷键时自动迁移，已自定义的保持不动
+            // 旧版 Alt+S/A/D/N/V 迁移为 Alt+1~5（上一版默认顺序，后续由 v7 统一重排为工具箱新顺序）
             if !s.hotkeys_migrated_v5 {
                 let legacy = [
                     (&mut s.hotkeys.toggle_subtitle, "Alt+S", "Alt+1"),
@@ -520,6 +524,22 @@ pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
             if !s.mono_theme_migrated_v6 {
                 s.theme = ThemeMode::Light;
                 s.mono_theme_migrated_v6 = true;
+                dirty = true;
+            }
+            // 工具箱快捷键顺序调整为 截图/便签/词典/字幕/录屏 = Alt+1~5：
+            // 仅当五项仍全部保持上一版默认（字幕1/截图2/词典3/便签4/录屏5）时整体重排，自定义过的完全不动
+            if !s.hotkeys_migrated_v7 {
+                let untouched = s.hotkeys.toggle_subtitle.eq_ignore_ascii_case("Alt+1")
+                    && s.hotkeys.screenshot.eq_ignore_ascii_case("Alt+2")
+                    && s.hotkeys.dictionary.eq_ignore_ascii_case("Alt+3")
+                    && s.hotkeys.note.eq_ignore_ascii_case("Alt+4")
+                    && s.hotkeys.recorder.eq_ignore_ascii_case("Alt+5");
+                if untouched {
+                    s.hotkeys.toggle_subtitle = "Alt+4".into();
+                    s.hotkeys.screenshot = "Alt+1".into();
+                    s.hotkeys.note = "Alt+2".into();
+                }
+                s.hotkeys_migrated_v7 = true;
                 dirty = true;
             }
             if dirty {

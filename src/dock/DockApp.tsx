@@ -215,39 +215,30 @@ export function DockApp() {
         >
           <button
             type="button"
-            disabled={startingSub}
-            onClick={handleToggleSubtitle}
-            title={`实时字幕 (${settings?.hotkeys.toggle_subtitle || 'Alt+1'})`}
-            className={`${toolBtnLayout} disabled:opacity-60 ${
-              subStatus.running
-                ? 'bg-[var(--ink)] text-[var(--ink-contrast)] hover:bg-[var(--ink)]'
-                : btnBase
-            }`}
-          >
-            {startingSub ? (
-              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
-            ) : (
-              <AudioLines
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  subStatus.running ? 'text-[var(--ink-contrast)]' : 'text-[var(--text-primary)]'
-                }`}
-              />
-            )}
-            <span>字幕</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() =>
               invoke('start_screenshot', { hideSettings: false }).catch((err) =>
                 invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
               )
             }
-            title={`截图与识字 (${settings?.hotkeys.screenshot || 'Alt+2'})`}
+            title={`截图与识字 (${settings?.hotkeys.screenshot || 'Alt+1'})`}
             className={`${toolBtnLayout} ${btnBase}`}
           >
             <Camera className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
             <span>截图</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              invoke('note_create').catch((err) =>
+                invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
+              )
+            }
+            title={`桌面便签 (${settings?.hotkeys.note || 'Alt+2'})`}
+            className={`${toolBtnLayout} ${btnBase}`}
+          >
+            <StickyNote className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
+            <span>便签</span>
           </button>
 
           <button
@@ -266,16 +257,25 @@ export function DockApp() {
 
           <button
             type="button"
-            onClick={() =>
-              invoke('note_create').catch((err) =>
-                invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
-              )
-            }
-            title={settings?.hotkeys.note ? `桌面便签 (${settings.hotkeys.note})` : '桌面便签'}
-            className={`${toolBtnLayout} ${btnBase}`}
+            disabled={startingSub}
+            onClick={handleToggleSubtitle}
+            title={`实时字幕 (${settings?.hotkeys.toggle_subtitle || 'Alt+4'})`}
+            className={`${toolBtnLayout} disabled:opacity-60 ${
+              subStatus.running
+                ? 'bg-[var(--ink)] text-[var(--ink-contrast)] hover:bg-[var(--ink)]'
+                : btnBase
+            }`}
           >
-            <StickyNote className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
-            <span>便签</span>
+            {startingSub ? (
+              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+            ) : (
+              <AudioLines
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  subStatus.running ? 'text-[var(--ink-contrast)]' : 'text-[var(--text-primary)]'
+                }`}
+              />
+            )}
+            <span>字幕</span>
           </button>
 
           <button
