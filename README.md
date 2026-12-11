@@ -4,7 +4,7 @@
   <p>轻量级 Windows 桌面模块化效率工具箱 —— 实时双语字幕 · 截图识字贴图 · 轻量录屏 · 划词词典</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-2.0.0-141413?style=flat-square" alt="Version 2.0.0" />
+    <img src="https://img.shields.io/badge/version-2.0.1-141413?style=flat-square" alt="Version 2.0.1" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-141413?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/Tauri-2.x-141413?style=flat-square" alt="Tauri 2" />
     <img src="https://img.shields.io/badge/license-MIT-141413?style=flat-square" alt="MIT License" />
