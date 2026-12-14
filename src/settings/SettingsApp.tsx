@@ -8,21 +8,9 @@ import logo96 from '../assets/logo-96.png';
 import logo24Dark from '../assets/logo-24-dark.png';
 import logo48Dark from '../assets/logo-48-dark.png';
 import logo96Dark from '../assets/logo-96-dark.png';
-import tileSubtitle from '../assets/tools/subtitle.png';
-import tileSubtitleDark from '../assets/tools/subtitle-dark.png';
-import tileScreenshot from '../assets/tools/screenshot.png';
-import tileScreenshotDark from '../assets/tools/screenshot-dark.png';
-import tileDict from '../assets/tools/dict.png';
-import tileDictDark from '../assets/tools/dict-dark.png';
-import tileNote from '../assets/tools/note.png';
-import tileNoteDark from '../assets/tools/note-dark.png';
-import tilePicker from '../assets/tools/picker.png';
-import tilePickerDark from '../assets/tools/picker-dark.png';
-import tileRecorder from '../assets/tools/recorder.png';
-import tileRecorderDark from '../assets/tools/recorder-dark.png';
-import tileTransfer from '../assets/tools/transfer.png';
-import tileTransferDark from '../assets/tools/transfer-dark.png';
+import { ToolArt, toolIcons } from './ToolArt';
 import {
+  Search,
   AlertCircle,
   AudioLines,
   BookOpen,
@@ -160,17 +148,6 @@ function isModifierKey(key: string): boolean {
   return key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'Meta';
 }
 
-/** 工具卡片图标：黑白图块（浅色主题黑底白形，深色主题白底黑形） */
-const TOOL_TILES: Record<string, { light: string; dark: string }> = {
-  'realtime-subtitle': { light: tileSubtitle, dark: tileSubtitleDark },
-  'screenshot-annotate': { light: tileScreenshot, dark: tileScreenshotDark },
-  dictionary: { light: tileDict, dark: tileDictDark },
-  'sticky-notes': { light: tileNote, dark: tileNoteDark },
-  'lightweight-recorder': { light: tileRecorder, dark: tileRecorderDark },
-  'color-picker': { light: tilePicker, dark: tilePickerDark },
-  'file-transfer': { light: tileTransfer, dark: tileTransferDark },
-};
-
 const TOOL_TAGLINES: Record<string, string> = {
   'realtime-subtitle': '系统音频实时识别与双语悬浮字幕',
   'screenshot-annotate': '标注贴图、识字翻译与硬字幕追踪',
@@ -180,13 +157,6 @@ const TOOL_TAGLINES: Record<string, string> = {
   'color-picker': '点取屏幕任意位置，读取 RGB 与十六进制',
   'file-transfer': '手机扫码，双向传输原文件',
 };
-
-function toolMeta(id: string) {
-  return {
-    tile: TOOL_TILES[id] ?? null,
-    tagline: TOOL_TAGLINES[id] ?? '',
-  };
-}
 
 const NAV_ITEMS: Array<{
   id: NavTab;
@@ -267,6 +237,19 @@ export function SettingsApp() {
   const recordingHotkeyRef = useRef<HotkeyField | null>(null);
   recordingHotkeyRef.current = recordingHotkey;
 
+  const [toolQuery, setToolQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (tab !== 'toolbox') return;
+    function focusSearch(event: KeyboardEvent) {
+      if (event.ctrlKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        searchRef.current?.focus();
+      }
+    }
+    window.addEventListener('keydown', focusSearch);
+    return () => window.removeEventListener('keydown', focusSearch);
+  }, [tab]);
   const [modules, setModules] = useState<ToolDescriptor[]>([]);
   const [testingTrans, setTestingTrans] = useState<LocalTranslatorKind | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -294,6 +277,11 @@ export function SettingsApp() {
   const toastFadeTimerRef = useRef<number | null>(null);
   const toastClearTimerRef = useRef<number | null>(null);
 
+  const query = toolQuery.trim().toLowerCase();
+  const byName = modules.filter(mod => mod.name.includes(query));
+  const visibleTools = byName.length ? byName : modules.filter(mod =>
+    [TOOL_TAGLINES[mod.id], mod.description, mod.id].join(' ').toLowerCase().includes(query)
+  );
   const theme: ThemeMode = settings?.theme ?? initialTheme;
   const isLight = theme === 'light';
 
@@ -1391,124 +1379,106 @@ export function SettingsApp() {
         <main className="flex-1 min-w-0 overflow-y-auto px-6 pt-1 pb-6 space-y-6">
           {/* TAB 1: 工具箱（默认主页） */}
           {tab === 'toolbox' && (
-            <div className="space-y-4 w-full">
-              <div className="flex items-baseline justify-between">
-                <h1 className="text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
-                  工具箱
-                </h1>
-              </div>
-
-              <FlipFlow className="flex flex-wrap gap-3">
-                  {modules.map((mod) => {
-                    const meta = toolMeta(mod.id);
-                    const tile = meta.tile;
-                    const isSubCard = mod.id === 'realtime-subtitle';
-                    const isRecCard = mod.id === 'lightweight-recorder';
-                    const isDictCard = mod.id === 'dictionary';
-                    const isNoteCard = mod.id === 'sticky-notes';
-                    const runningHere =
-                      (isSubCard && status.running) || (isRecCard && isRecordingActive);
-
-                    const hotkey =
-                      mod.id === 'realtime-subtitle'
-                        ? settings.hotkeys.toggle_subtitle
-                        : mod.id === 'screenshot-annotate'
-                          ? settings.hotkeys.screenshot || 'Alt+1'
-                          : mod.id === 'lightweight-recorder'
-                            ? settings.hotkeys.recorder || 'Alt+5'
-                            : mod.id === 'color-picker'
-                              ? settings.hotkeys.color_picker || 'Alt+6'
-                              : isDictCard
-                                ? settings.hotkeys.dictionary || 'Alt+3'
-                                : isNoteCard
-                                  ? settings.hotkeys.note
-                                  : mod.default_hotkey;
-
-                    const onLaunch = () => {
-                      if (isSubCard) {
-                        handleToggleSubtitle();
-                      } else if (mod.id === 'screenshot-annotate') {
-                        invoke('start_screenshot', { hideSettings: true }).catch((err) =>
-                          showToast('err', String(err)),
-                        );
-                      } else if (isRecCard) {
-                        if (isRecordingActive) {
-                          invoke('stop_screen_recording').catch((err) =>
-                            showToast('err', String(err)),
-                          );
-                        } else {
-                          invoke('start_recorder_selector', { hideSettings: true }).catch((err) =>
-                            showToast('err', String(err)),
-                          );
-                        }
-                      } else if (isDictCard) {
-                        invoke('open_dict_window_cmd', { initialQuery: null }).catch((err) =>
-                          showToast('err', String(err)),
-                        );
-                      } else if (isNoteCard) {
-                        invoke('note_create').catch((err) => showToast('err', String(err)));
-                      } else if (mod.id === 'color-picker') {
-                        invoke('start_color_picker', { hideSettings: true }).catch((err) =>
-                          showToast('err', String(err)),
-                        );
-                      } else if (mod.id === 'file-transfer') {
-                        invoke('open_transfer_window').catch((err) => showToast('err', String(err)));
+            <div className="toolbox-home space-y-5 w-full">
+              <div className="flex items-center justify-between">
+                <h1 className="text-[24px] font-semibold tracking-tight">工具箱</h1>
+                <label className="flex items-center gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-2 text-[var(--text-secondary)] focus-within:border-[var(--ink)]">
+                  <Search size={16} />
+                  <input type="search" ref={searchRef} value={toolQuery} placeholder="搜索工具" aria-label="搜索工具"
+                    onChange={event => setToolQuery(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key === 'Escape') setToolQuery('');
+                      if (event.key === 'Enter' && visibleTools.length === 1 && !event.nativeEvent.isComposing) {
+                        event.currentTarget.closest('.toolbox-home')?.querySelector<HTMLButtonElement>('.tile')?.click();
                       }
-                    };
+                    }}
+                    className="w-28 text-[13px] outline-none" />
+                  <kbd className="app-kbd rounded px-1 text-[11px]">Ctrl K</kbd>
+                </label>
+              </div>
+              {toolQuery && !visibleTools.length && <p className="text-sm text-[var(--text-secondary)]">没有匹配的工具</p>}
+              <div className="tool-grid">
+                {visibleTools.map((mod) => {
+                  const Icon = toolIcons[mod.id] ?? Settings;
+                  const isSubCard = mod.id === 'realtime-subtitle';
+                  const isRecCard = mod.id === 'lightweight-recorder';
+                  const isDictCard = mod.id === 'dictionary';
+                  const isNoteCard = mod.id === 'sticky-notes';
+                  const runningHere =
+                    (isSubCard && status.running) || (isRecCard && isRecordingActive);
 
-                    return (
-                      <button
-                        key={mod.id}
-                        type="button"
-                        disabled={isSubCard && starting}
-                        onClick={onLaunch}
-                        className={`group text-left rounded-2xl p-3.5 flex flex-col justify-between gap-3 w-[232px] h-[120px] shrink-0 cursor-pointer app-card-interactive app-card-lift disabled:opacity-60 ${
-                          runningHere ? '!border-[var(--ink)]' : ''
-                        }`}
-                      >
-                        <div className="w-full flex items-center justify-between gap-2">
-                          {isSubCard && starting ? (
-                            <div className="w-9 h-9 rounded-[10px] bg-[var(--ink)] flex items-center justify-center shrink-0">
-                              <Loader2 className="w-4 h-4 animate-spin text-[var(--ink-contrast)]" />
-                            </div>
-                          ) : tile ? (
-                            <img
-                              src={isLight ? tile.light : tile.dark}
-                              alt=""
-                              draggable={false}
-                              className="tool-tile w-9 h-9 transition-transform duration-150 group-hover:scale-105"
-                            />
-                          ) : (
-                            <div className="w-9 h-9 rounded-[10px] bg-[var(--ink-soft)] shrink-0" />
-                          )}
+                  const hotkey =
+                    mod.id === 'realtime-subtitle'
+                      ? settings.hotkeys.toggle_subtitle
+                      : mod.id === 'screenshot-annotate'
+                        ? settings.hotkeys.screenshot || 'Alt+1'
+                        : mod.id === 'lightweight-recorder'
+                          ? settings.hotkeys.recorder || 'Alt+5'
+                          : mod.id === 'color-picker'
+                            ? settings.hotkeys.color_picker || 'Alt+6'
+                            : isDictCard
+                              ? settings.hotkeys.dictionary || 'Alt+3'
+                              : isNoteCard
+                                ? settings.hotkeys.note
+                                : mod.default_hotkey;
 
-                          {hotkey && (
-                            <kbd className="app-kbd shrink-0 text-[11px] font-mono px-1.5 py-0.5 rounded-md text-[var(--text-secondary)]">
-                              {hotkey}
-                            </kbd>
-                          )}
-                        </div>
+                  const onLaunch = () => {
+                    if (isSubCard) {
+                      handleToggleSubtitle();
+                    } else if (mod.id === 'screenshot-annotate') {
+                      invoke('start_screenshot', { hideSettings: true }).catch((err) =>
+                        showToast('err', String(err)),
+                      );
+                    } else if (isRecCard) {
+                      if (isRecordingActive) {
+                        invoke('stop_screen_recording').catch((err) =>
+                          showToast('err', String(err)),
+                        );
+                      } else {
+                        invoke('start_recorder_selector', { hideSettings: true }).catch((err) =>
+                          showToast('err', String(err)),
+                        );
+                      }
+                    } else if (isDictCard) {
+                      invoke('open_dict_window_cmd', { initialQuery: null }).catch((err) =>
+                        showToast('err', String(err)),
+                      );
+                    } else if (isNoteCard) {
+                      invoke('note_create').catch((err) => showToast('err', String(err)));
+                    } else if (mod.id === 'color-picker') {
+                      invoke('start_color_picker', { hideSettings: true }).catch((err) =>
+                        showToast('err', String(err)),
+                      );
+                    } else if (mod.id === 'file-transfer') {
+                      invoke('open_transfer_window').catch((err) => showToast('err', String(err)));
+                    }
+                  };
 
-                        <div className="min-w-0">
-                          <div className="flex items-center justify-between gap-1.5 min-w-0">
-                            <span className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
-                              {mod.name}
-                            </span>
-                            {runningHere && (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0 text-[var(--text-primary)]">
-                                <Square className="w-2 h-2 fill-current" />
-                                {isSubCard ? '停止' : formatTimer(recorderStatus.elapsed_sec)}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)] mt-0.5 line-clamp-2">
-                            {meta.tagline || mod.description}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-              </FlipFlow>
+                  return (
+                    <button
+                      key={mod.id}
+                      type="button"
+                      disabled={isSubCard && starting}
+                      onClick={onLaunch}
+                      className="tile"
+                      aria-pressed={isSubCard || isRecCard ? runningHere : undefined}
+                      title={TOOL_TAGLINES[mod.id] || mod.description}
+                    >
+                      <span className="top">
+                        {isSubCard && starting ? <Loader2 size={20} className="animate-spin" /> : <Icon size={20} strokeWidth={1.75} />}
+                        {hotkey && <kbd className="app-kbd">{hotkey}</kbd>}
+                      </span>
+                      <span className="art" aria-hidden="true">
+                        <ToolArt id={mod.id} elapsed={isRecCard && runningHere ? formatTimer(recorderStatus.elapsed_sec) : undefined} />
+                      </span>
+                      <span className="name">
+                        {mod.name}
+                        {runningHere && <span className="flex items-center gap-1 text-xs"><Square size={9} fill="currentColor" />停止</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 

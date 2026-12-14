@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiteKit · 工具箱设计预览</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#f8f8f7;--panel:#fff;--side:#f1f1ef;--ink:#1b1b1c;--sub:#737376;--edge:#0001;--sh:0 2px 4px #00000005,0 1px 2px #00000006;--h:clamp(155px,21vh,224px)}
+.dark{color-scheme:dark;--bg:#151516;--panel:#222224;--side:#1a1a1b;--ink:#fafafa;--sub:#aaaab1;--edge:#ffffff15;--sh:0 2px 6px #0002}
+body{margin:0;color:var(--ink);background:var(--bg);font:14px 'Segoe UI','Microsoft YaHei',sans-serif;transition:background .25s,color .25s}
+button,input,textarea{font:inherit;color:inherit}button{background:none;border:0;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;padding:0;transition:.2s}
+button:active{scale:.97}svg{flex:none}button:hover{background:var(--edge)}
+aside{position:fixed;inset:0 auto 0 0;width:210px;background:var(--side);border-right:1px solid var(--edge);display:flex;flex-direction:column;padding:32px 16px 21px;gap:5px}
+.brand{font:bold 23px 'Segoe UI',sans-serif;letter-spacing:-1px;display:flex;gap:11px;align-items:center;margin:0 10px 31px}
+.brand img{width:35px;border-radius:10px;filter:invert(1)}
+.dark img{filter:none}
+aside button{justify-content:flex-start;padding:12px 15px;gap:13px;border-radius:10px;color:var(--sub)}
+aside button.on{background:var(--panel);box-shadow:var(--sh),0 0 0 1px var(--edge);font-weight:600;color:var(--ink)}
+small{color:var(--sub);font-size:12px}
+aside small{margin:25px 15px 7px}
+.version{margin:auto 14px 0;color:var(--sub);font-size:12px;display:flex;align-items:center;gap:7px}
+main{margin-left:210px;padding:0 4vw 112px}
+section{max-width:1150px;margin:auto}
+header,.row{display:flex;align-items:center;gap:12px}
+header{height:clamp(94px,14vh,144px)}
+h1{font-size:27px;margin:0 auto 0 0;letter-spacing:-1px}
+.icon,.search,.tile,dialog,.sheet{border:1px solid var(--edge);background:var(--panel);box-shadow:var(--sh)}
+.icon,.search{height:38px;border-radius:11px;width:38px}
+.search{display:flex;align-items:center;width:214px;padding:0 9px 0 12px;color:var(--sub);gap:7px}
+input[type=search]{border:0;background:transparent;outline:0;width:100%;min-width:0;font-size:13px;color:var(--ink)}
+.search:focus-within{outline:2px solid var(--sub)}
+kbd{font:12px 'Segoe UI',sans-serif;white-space:nowrap;border:1px solid var(--edge);border-bottom-width:2px;background:var(--bg);color:var(--sub);padding:2px 6px;border-radius:6px}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:17px}
+/* 静止时也保留合成层，避免过渡结束时重新对齐像素。 */
+.tile{transform:translate3d(0,0,0);will-change:transform;transition:transform .2s,box-shadow .2s,border-color .2s,scale .2s;border-radius:20px;position:relative;overflow:hidden;height:var(--h);display:block;text-align:left;isolation:isolate;min-width:0}
+/* 上浮后补齐原来的命中区域，避免指针停在下边缘时反复触发。 */
+.tile:hover::after{content:'';position:absolute;inset:auto 0 -4px;height:5px}
+.tile:hover{overflow:visible;background:var(--panel);transform:translate3d(0,-3px,0);box-shadow:0 10px 25px #0001;border-color:#8886}
+.top{display:flex;align-items:center;justify-content:space-between;position:absolute;inset:18px 19px auto;z-index:2}
+.name{position:absolute;left:20px;bottom:19px;font-size:17px;font-weight:600;z-index:2}
+
+.art{position:absolute;top:50%;left:50%;translate:-50% -50%;width:61%;height:72%;display:grid;place-items:center;scale:1;will-change:transform;transition:transform .35s;transform:translateY(0)}
+.tile:hover .art{transform:translateY(-4px)}
+
+.wave{--blue:#455ce4;--cyan:#00bda9;width:100%;max-width:176px;height:96px;display:flex;align-items:center;gap:1.6%;filter:drop-shadow(0 3px 4px #1373d51c)}
+.dark .wave{--blue:#8394ff;--cyan:#38ead3}
+.wave i{background:color-mix(in oklch,var(--cyan) var(--mix),var(--blue));flex:1;border-radius:8px}
+.land{width:100%;height:100%;filter:drop-shadow(0 6px 5px #0002);position:absolute}
+.land .corners{scale:1;transition:scale .3s;transform-origin:center}
+.tile:hover .corners{scale:1.08}
+.paper{position:absolute;color:#242426;background:linear-gradient(130deg,#fff,#f3f3f1);border:1px solid #0002;box-shadow:0 6px 12px #0002;border-radius:7px;transform:rotate(-8deg);width:94px;height:85px;padding:15px;transition:transform .3s}
+.back{background:#d7d7d5;transform:rotate(9deg) translate(9px,1px)}
+.tile .back,.dictionary,.transfer svg:last-child{will-change:transform}
+.tile:hover .back{transform:rotate(18deg) translate(13px,1px)}
+.paper b{display:block;margin:7px 0;height:3px;background:#bdbdbb;border-radius:2px}
+.paper b:first-child{width:58%;background:#494949}.paper b:last-child{width:76%}
+
+
+
+.watch{display:flex;align-items:center;gap:10px;padding:13px 15px;color:white;font:16px Consolas,monospace;background:#000;border-radius:15px;border:1px solid #ffffff36;box-shadow:0 9px 17px #0003,0 0 0 5px #8881}
+.watch:before{content:'';background:#ff2929;box-shadow:0 0 4px #ff2828,0 0 10px #ff1414cc,0 0 17px #ff121280;width:11px;height:11px;border-radius:50%}
+.watch{position:relative;will-change:transform}
+
+@keyframes breathe{to{box-shadow:0 0 3px #ff282844}}
+.watch:after{content:'';position:absolute;left:13px;width:15px;height:15px;border-radius:50%;box-shadow:0 0 10px #ff2828;opacity:0;transition:opacity .32s;animation:breathe .8s ease-in-out infinite alternate paused}
+.tile:hover .watch:after{opacity:1;animation-play-state:running}
+.lens{width:88px;height:88px;border-radius:50%;border:5px solid white;box-shadow:0 6px 14px #0003,0 0 0 1px #0002;overflow:hidden;position:relative;display:grid;grid-template-columns:repeat(7,1fr);background:#eee;gap:1px}
+.lens b:nth-child(25){outline:2px solid white;z-index:1}
+.chip{background:#222;color:#fff;padding:6px 9px;border-radius:7px;position:absolute;top:65%;left:53%;font:13px Consolas;box-shadow:0 3px 6px #0002}
+.transfer{display:flex;align-items:center;justify-content:center;gap:4px;width:100%}
+.transfer svg{filter:drop-shadow(0 5px 4px #0002);transition:.3s}
+.transfer svg:last-child{transform:translateX(0)}
+.tile:hover .transfer svg:last-child{transform:translateX(6px)}
+
+#dock{position:fixed;bottom:23px;left:calc(50% + 105px);translate:-50%;display:flex;gap:3px;padding:8px 11px;background:color-mix(in srgb,var(--panel) 90%,transparent);backdrop-filter:blur(16px);border:1px solid var(--edge);border-radius:22px;box-shadow:0 10px 30px #0001,0 2px 6px #0001;align-items:center;z-index:5}
+#dock button{width:43px;height:43px;border-radius:13px;position:relative}
+#dock button:hover{translate:0 -4px;scale:1.09;background:var(--ink);color:var(--panel)}
+#dock button:hover:before{content:attr(aria-label);position:absolute;bottom:118%;padding:5px 8px;background:var(--ink);color:var(--panel);font-size:11px;border-radius:7px;white-space:nowrap}
+hr{height:23px;border:0;border-left:1px solid var(--edge);margin:0 6px}
+[hidden]{display:none!important}
+.sheet,dialog{border-radius:20px;padding:24px;color:var(--ink)}
+dialog{width:min(490px,94vw);box-shadow:0 22px 100px #0003}
+dialog::backdrop{background:#1115;backdrop-filter:blur(5px)}
+h2{font-size:18px;margin:0 auto 0 0}
+.row{min-height:53px}.row>:last-child{margin-left:auto}
+.demo{margin:18px 0;background:var(--bg);border-radius:13px;text-align:center;padding:32px 12px;position:relative}
+.demo.darkbox{background:#1b1b1d;color:white;font-weight:600;font-size:21px}
+.demo span{display:block;font-size:14px;color:#aaa;font-weight:400;margin-bottom:6px}
+textarea{width:100%;height:160px;background:transparent;resize:vertical;border:0;outline:0}
+.primary{padding:10px 18px;background:var(--ink);color:var(--panel);border-radius:10px}
+.primary:hover{background:var(--sub)}
+input{accent-color:var(--ink)}
+
+
+
+/* 彩色仅用于工具插画 */
+.land{color:#377ed5;max-width:170px}
+.paper{background:linear-gradient(145deg,#fff8c7,#ffda70);border-color:#e4ac382e;box-shadow:0 6px 12px #9a570c28}
+.paper.back{background:#fbb54e}
+.paper b{background:#dcad47}.paper b:first-child{background:#ad6d17}
+
+
+
+.dark .watch{border-color:#ffffff42;box-shadow:0 6px 12px #0004,0 0 0 4px #ffffff08}
+.dictionary{width:118px;height:118px;transform:rotate(-9deg);filter:drop-shadow(0 6px 5px #132f2933);transition:transform .32s;--cover:#32ae94;--shade:#11675f}
+.dark .dictionary{--cover:#4ebfa9;--shade:#1a776d}
+.tile:hover .dictionary{transform:rotate(-3deg)}
+.chip{background:#392865}
+.transfer svg{filter:drop-shadow(0 4px 4px #09668522)}
+.transfer svg:first-child{width:49%;color:#2685bc;fill:#8fd7fa88}
+.transfer svg:last-child{width:32%;color:#00a797;fill:#73efd577}
+.transfer svg:nth-child(2){width:19%;color:#000;filter:none}
+.dark .transfer svg:first-child{color:#86caff;fill:#284965}
+.dark .transfer svg:nth-child(2){color:#eee}
+.dark .transfer svg:last-child{color:#63e4cf;fill:#194b48}
+.art{grid-template-columns:minmax(0,1fr)}
+.watch{width:max-content}
+@media(min-width:1180px){#grid{grid-template-columns:repeat(4,minmax(0,1fr))}:root{--h:clamp(182px,25vh,234px)}.art{width:72%}}
+@media(max-height:790px) and (max-width:1179px){:root{--h:clamp(142px,calc((100vh - 218px)/3),190px)}header{height:84px}.art{scale:.85}#dock{bottom:14px}.name{bottom:14px}}
+@media(max-width:1060px){aside{width:78px;padding-inline:12px}aside span,aside #nav small,.version{display:none}.brand{margin:0 auto 26px}main{margin-left:78px;padding-inline:3vw}#dock{left:calc(50% + 39px)}}
+@media(max-width:810px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}.art{grid-template-columns:minmax(0,1fr)}.watch{width:max-content}.art{scale:.8}aside{display:none}main{margin:0}#dock{left:50%}header{height:80px}}
+@media(max-width:550px){#grid{gap:10px}.top{inset:12px 12px auto}.name{left:12px;font-size:15px;bottom:12px}.art{scale:.72;width:84%}.search{width:125px}.search kbd{display:none}#dock{gap:0;padding:5px}#dock button{width:10vw}hr{margin:0 2px}h1{font-size:21px}header{gap:6px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<aside><div class="brand"><img src="data:image/png;base64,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" alt=""><span>LiteKit</span></div><div id="nav"></div><div class="version">LiteKit　·　v3.1.0</div></aside>
+<main><section><header><h1>工具箱</h1><label class="search"><input type="search" placeholder="搜索工具" aria-label="搜索工具"><kbd>Ctrl K</kbd></label><button class="icon" id="theme"></button><button class="icon" id="float" aria-label="切换悬浮栏" title="切换悬浮栏"></button></header>
+<div id="grid"></div><div id="page" hidden></div></section></main>
+<div id="dock"></div>
+<dialog><div class="row"><h2></h2><button class="icon" id="close" aria-label="关闭"></button></div><div id="body"></div><small>交互预览 · 仅使用示例数据</small></dialog>
+<script>
+const icons={"ScanLine":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-scan-line\" aria-hidden=\"true\"><path d=\"M3 7V5a2 2 0 0 1 2-2h2\"></path><path d=\"M17 3h2a2 2 0 0 1 2 2v2\"></path><path d=\"M21 17v2a2 2 0 0 1-2 2h-2\"></path><path d=\"M7 21H5a2 2 0 0 1-2-2v-2\"></path><path d=\"M7 12h10\"></path></svg>","StickyNote":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-sticky-note\" aria-hidden=\"true\"><path d=\"M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z\"></path><path d=\"M15 3v4a2 2 0 0 0 2 2h4\"></path></svg>","BookOpen":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-book-open\" aria-hidden=\"true\"><path d=\"M12 7v14\"></path><path d=\"M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z\"></path></svg>","AudioLines":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-audio-lines\" aria-hidden=\"true\"><path d=\"M2 10v3\"></path><path d=\"M6 6v11\"></path><path d=\"M10 3v18\"></path><path d=\"M14 8v7\"></path><path d=\"M18 5v13\"></path><path d=\"M22 10v3\"></path></svg>","Video":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-video\" aria-hidden=\"true\"><path d=\"m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5\"></path><rect x=\"2\" y=\"6\" width=\"14\" height=\"12\" rx=\"2\"></rect></svg>","Pipette":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-pipette\" aria-hidden=\"true\"><path d=\"m12 9-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12\"></path><path d=\"m18 9 .4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z\"></path><path d=\"m2 22 .414-.414\"></path></svg>","ArrowLeftRight":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-arrow-left-right\" aria-hidden=\"true\"><path d=\"M8 3 4 7l4 4\"></path><path d=\"M4 7h16\"></path><path d=\"m16 21 4-4-4-4\"></path><path d=\"M20 17H4\"></path></svg>","Pause":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-pause\" aria-hidden=\"true\"><rect x=\"14\" y=\"4\" width=\"4\" height=\"16\" rx=\"1\"></rect><rect x=\"6\" y=\"4\" width=\"4\" height=\"16\" rx=\"1\"></rect></svg>","Laptop":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"92\" height=\"92\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.15\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-laptop\" aria-hidden=\"true\"><path d=\"M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z\"></path><path d=\"M20.054 15.987H3.946\"></path></svg>","MoveHorizontal":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"38\" height=\"38\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-move-horizontal\" aria-hidden=\"true\"><path d=\"m18 8 4 4-4 4\"></path><path d=\"M2 12h20\"></path><path d=\"m6 8-4 4 4 4\"></path></svg>","Smartphone":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"62\" height=\"62\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.15\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-smartphone\" aria-hidden=\"true\"><rect width=\"14\" height=\"20\" x=\"5\" y=\"2\" rx=\"2\" ry=\"2\"></rect><path d=\"M12 18h.01\"></path></svg>","LayoutGrid":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-layout-grid\" aria-hidden=\"true\"><rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"></rect></svg>","Keyboard":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-keyboard\" aria-hidden=\"true\"><path d=\"M10 8h.01\"></path><path d=\"M12 12h.01\"></path><path d=\"M14 8h.01\"></path><path d=\"M16 12h.01\"></path><path d=\"M18 8h.01\"></path><path d=\"M6 8h.01\"></path><path d=\"M7 16h10\"></path><path d=\"M8 12h.01\"></path><rect width=\"20\" height=\"16\" x=\"2\" y=\"4\" rx=\"2\"></rect></svg>","SlidersHorizontal":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-sliders-horizontal\" aria-hidden=\"true\"><line x1=\"21\" x2=\"14\" y1=\"4\" y2=\"4\"></line><line x1=\"10\" x2=\"3\" y1=\"4\" y2=\"4\"></line><line x1=\"21\" x2=\"12\" y1=\"12\" y2=\"12\"></line><line x1=\"8\" x2=\"3\" y1=\"12\" y2=\"12\"></line><line x1=\"21\" x2=\"16\" y1=\"20\" y2=\"20\"></line><line x1=\"12\" x2=\"3\" y1=\"20\" y2=\"20\"></line><line x1=\"14\" x2=\"14\" y1=\"2\" y2=\"6\"></line><line x1=\"8\" x2=\"8\" y1=\"10\" y2=\"14\"></line><line x1=\"16\" x2=\"16\" y1=\"18\" y2=\"22\"></line></svg>","Info":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-info\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"></circle><path d=\"M12 16v-4\"></path><path d=\"M12 8h.01\"></path></svg>","Settings2":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-settings2 lucide-settings-2\" aria-hidden=\"true\"><path d=\"M20 7h-9\"></path><path d=\"M14 17H5\"></path><circle cx=\"17\" cy=\"17\" r=\"3\"></circle><circle cx=\"7\" cy=\"7\" r=\"3\"></circle></svg>","Dock":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-dock\" aria-hidden=\"true\"><path d=\"M2 8h20\"></path><rect width=\"20\" height=\"16\" x=\"2\" y=\"4\" rx=\"2\"></rect><path d=\"M6 16h12\"></path></svg>","Search":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-search\" aria-hidden=\"true\"><path d=\"m21 21-4.34-4.34\"></path><circle cx=\"11\" cy=\"11\" r=\"8\"></circle></svg>","X":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-x\" aria-hidden=\"true\"><path d=\"M18 6 6 18\"></path><path d=\"m6 6 12 12\"></path></svg>","Sun":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-sun\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"4\"></circle><path d=\"M12 2v2\"></path><path d=\"M12 20v2\"></path><path d=\"m4.93 4.93 1.41 1.41\"></path><path d=\"m17.66 17.66 1.41 1.41\"></path><path d=\"M2 12h2\"></path><path d=\"M20 12h2\"></path><path d=\"m6.34 17.66-1.41 1.41\"></path><path d=\"m19.07 4.93-1.41 1.41\"></path></svg>","Moon":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"lucide lucide-moon\" aria-hidden=\"true\"><path d=\"M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z\"></path></svg>"}
+const $=s=>document.querySelector(s), icon=n=>icons[n], grid=$('#grid'),page=$('#page'),dock=$('#dock'),search=$('input'),modal=$('dialog')
+const names=['截图识字','桌面便签','轻量词典','实时字幕','轻量录屏','屏幕取色','文件互传']
+const glyphs=['ScanLine','StickyNote','BookOpen','AudioLines','Video','Pipette','ArrowLeftRight']
+const key=i=>i<6?'<kbd>Alt + '+(i+1)+'</kbd>':''
+const wave=Array.from({length:31},(_,i)=>{
+ const height=7+Math.sin(i*Math.PI/30)*(35+31*Math.cos((i-15)*.64)+17*Math.cos(i*2.08))
+ return '<i style="height:'+Math.max(7,height)+'%;--mix:'+(100*i/30)+'%"></i>'
+}).join('')
+const land=`<svg class="land" viewBox="0 0 190 120"><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#72bafd"/><stop offset="1" stop-color="#fff4d8"/></linearGradient><clipPath id="crop"><rect x="28" y="19" width="134" height="82" rx="6"/></clipPath></defs>
+<g clip-path="url(#crop)"><path fill="url(#sky)" d="M28 19h134v82H28z"/><circle fill="#fff6c1" cx="123" cy="41" r="10"/><path fill="#7cb2df" d="M27 67l30-19 41 22 43-14 23 10v40H27"/><path fill="#467fc5" d="M27 81l62-39 54 48 20-5v21H27"/><path fill="#fafafa" d="M65 57l24-15 17 15-12-5-1 6-7-7-8 7 1-5"/><path fill="#224b87" d="M27 71q40 27 88 6l49-17v46H27"/></g>
+<path class="corners" stroke="currentColor" stroke-width="2.6" fill="none" stroke-linecap="round" d="M20 31V12h19m112 0h19v19M20 89v19h19m112 0h19V89"/></svg>`
+const dictionary=`<svg class="dictionary" viewBox="0 0 120 120">
+ <defs>
+  <linearGradient id="cloth" x1="0" x2="1" y1="0" y2="1">
+   <stop stop-color="var(--cover)"/><stop offset="1" stop-color="var(--shade)"/>
+  </linearGradient>
+  <linearGradient id="spine"><stop stop-color="#104c48"/><stop offset=".45" stop-color="#278c7c"/><stop offset="1" stop-color="#125953"/></linearGradient>
+ </defs>
+ <rect x="18" y="12" width="84" height="101" rx="8" fill="#104e47"/>
+ <rect x="23" y="17" width="77" height="93" rx="6" fill="#fff5da"/>
+ <path d="M29 105H98M28 108H96" stroke="#cfbf9f" stroke-width=".8"/>
+ <path d="M72 102h10v15l-5-4-5 4z" fill="#e79a46"/>
+ <rect x="90" y="23" width="15" height="17" rx="3" fill="#f3bf60"/>
+ <rect x="90" y="43" width="15" height="17" rx="3" fill="#8bd4c8"/>
+ <rect x="90" y="63" width="15" height="17" rx="3" fill="#ef936d"/>
+ <path d="M27 6h66a5 5 0 0 1 5 5v86a5 5 0 0 1-5 5H27q-9 0-9 7V15q0-9 9-9" fill="url(#cloth)"/>
+ <path fill="url(#spine)" d="M30 6v96h-3q-9 0-9 7V15q0-9 9-9z"/>
+ <path d="M21 21h7m-7 4h7m-7 60h7m-7 4h7" stroke="#f8d389" stroke-width="1.5"/>
+ <path d="M41 28h45M41 77h45" stroke="#fae3a9" stroke-width="1.4"/>
+ <text x="64" y="56" fill="#fff9e9" text-anchor="middle" font-family="Georgia,serif" font-size="29" font-weight="bold">Aa</text>
+ <text x="64" y="69" fill="#ffefc2" text-anchor="middle" font-family="Georgia,serif" font-size="7.5" letter-spacing=".1">DICTIONARY</text>
+</svg>`
+const art=[land,'<div class="paper back"></div><div class="paper"><b></b><b></b><b></b><b></b></div>',dictionary,'', '<div class="watch">00:12:48 '+icon('Pause')+'</div>','<div class="lens">'+Array.from({length:49},(_,i)=>'<b style="background:'+(i===24?'#8464F6':'hsl('+(178+i%7*27)+' 80% '+(81-Math.floor(i/7)*6)+'%)')+'"></b>').join('')+'</div><div class="chip">#8464F6</div>']
+art[3]='<div class="wave">'+wave+'</div>'
+art[6]='<div class="transfer">'+icon('Laptop')+icon('MoveHorizontal')+icon('Smartphone')+'</div>'
+grid.innerHTML=names.map((name,i)=>`
+ <button data-tool="${i}" class="tile">
+   <div class="top">${icon(glyphs[i])}${key(i)}</div>
+   <div class="art" aria-hidden="true">${art[i]}</div>
+   <div class="name">${name}</div>
+ </button>`).join('')
+
+// 让所有波段共享时间轴。移出时缓慢减小振幅，快速折返时沿用当前相位。
+const subtitleCard=grid.querySelector('[data-tool="3"]')
+const bars=subtitleCard.querySelectorAll('.wave i')
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)')
+let frame=0, lastTime=0, phase=0, amount=0, hovered=false
+function animateWave(time){
+ const elapsed=Math.min(40,Math.max(0,time-lastTime))
+ lastTime=time
+ phase+=elapsed*.005
+ amount=Math.min(1,Math.max(0,amount+(hovered?1:-1)*elapsed/380))
+ const strength=amount*amount*(3-2*amount)
+ bars.forEach((bar,i)=>{
+   const motion=.31*Math.sin(phase+i*.69)+.12*Math.sin(phase*1.6-i*.43)-.27
+   bar.style.transform=amount?'scaleY('+(1+strength*motion)+')':''
+ })
+ frame=hovered||amount?requestAnimationFrame(animateWave):0
+}
+function updateWave(){
+ hovered=subtitleCard.matches(':hover')&&!reducedMotion.matches
+ if(reducedMotion.matches){
+   cancelAnimationFrame(frame)
+   frame=amount=0
+   bars.forEach(bar=>bar.style.transform='')
+ }else if(hovered&&!frame){
+   lastTime=performance.now()
+   frame=requestAnimationFrame(animateWave)
+ }
+}
+subtitleCard.addEventListener('pointerenter',updateWave)
+subtitleCard.addEventListener('pointerleave',updateWave)
+reducedMotion.addEventListener('change',updateWave)
+</script>
+<script>
+const labels=['工具箱','快捷键','外观设置','关于 LiteKit']
+$('#nav').innerHTML=labels.map((n,i)=>(i===1?'<small style="display:block">偏好设置</small>':'')+'<button title="'+n+'" style="width:100%;margin-bottom:5px" data-nav="'+i+'">'+icon(['LayoutGrid','Keyboard','SlidersHorizontal','Info'][i])+'<span>'+n+'</span></button>').join('')
+dock.innerHTML=glyphs.map((g,i)=>'<button data-tool="'+i+'" aria-label="'+names[i]+(i<6?' · Alt+'+(i+1):'')+'">'+icon(g)+'</button>').join('')+'<hr><button aria-label="外观设置" data-nav="2">'+icon('Settings2')+'</button>'
+$('#float').innerHTML=icon('Dock')
+$('.search').insertAdjacentHTML('afterbegin',icon('Search'))
+$('#close').innerHTML=icon('X')
+$('#close').onclick=()=>modal.close()
+let current=0,timer,note='周五之前\n\n☐ 整理会议记录\n☐ 分享产品原型',size=22,bilingual=true
+function show(i){
+ current=i
+ document.querySelectorAll('aside button').forEach((b,j)=>b.classList.toggle('on',i===j))
+ $('h1').textContent=labels[i]
+ $('.search').hidden=grid.hidden=i!==0
+ page.hidden=!i
+ $('#theme').innerHTML=icon(document.body.classList.contains('dark')?'Sun':'Moon')
+ $('#theme').title=document.body.classList.contains('dark')?'切换浅色模式':'切换深色模式'
+ $('#theme').setAttribute('aria-label',$('#theme').title)
+ if(!i){if(search.value)search.oninput();return}
+ page.innerHTML='<div class="sheet">'+[null,names.slice(0,6).map((n,j)=>'<div class="row">'+icon(glyphs[j])+n+key(j)+'</div>').join(''),'<div class="row">深色模式<input type="checkbox" id="night"></div><div class="row">显示悬浮栏<input type="checkbox" id="bar"></div><div class="row">实时字幕<button class="primary" data-tool="3">调整外观</button></div>','<h2>LiteKit　3.1.0</h2><p>轻量级 Windows 桌面效率工具箱</p><small>此页面为独立交互原型，所有演示仅在当前页面生效。</small>'][i]+'</div><button style="margin-top:24px" data-nav="0">← 返回工具箱</button>'
+ if(i===2){
+ $('#night').checked=document.body.classList.contains('dark')
+ $('#bar').checked=!dock.hidden
+ $('#night').onchange=()=>$('#theme').click()
+ $('#bar').onchange=()=>$('#float').click()
+ }
+}
+$('#theme').onclick=()=>{document.body.classList.toggle('dark');show(current)}
+$('#float').onclick=()=>{dock.hidden=!dock.hidden;show(current)}
+show(0)
+search.oninput=()=>{
+ let count=0
+ for(const b of grid.children){b.hidden=!names[b.dataset.tool].includes(search.value.trim());if(!b.hidden)count++}
+ page.hidden=count>0
+ page.innerHTML='<p>没有匹配的工具</p><button id="reset" class="primary">查看全部</button>'
+ $('#reset').onclick=()=>{search.value='';search.oninput()}
+}
+function openTool(i){
+ modal.dataset.tool=i
+ $('h2').textContent=names[i]
+ $('#body').innerHTML=[
+ '<div class="demo" style="height:195px"><div class="art">'+land+'</div></div><p>识别结果　<span id="result">Less is more.</span></p><button class="primary" id="go">翻译文字</button>',
+ '<div class="demo"><textarea aria-label="便签内容"></textarea></div>',
+ '<div class="demo"><strong style="font: bold 32px Georgia">Serene</strong><p>/səˈriːn/　形容词 · 宁静的</p><p>The lake was serene at dawn.</p>黎明时分，湖面一片宁静。</div>',
+ '<div class="demo darkbox"><span>Less is more.</span>少即是多。</div><label class="row">译文字号<input type="range" min="14" max="36"><output></output></label><label class="row">双语显示<input type="checkbox"></label>',
+ '<div class="demo darkbox" id="clock">00:00:00</div><button class="primary" id="go">开始模拟录制</button>',
+ '<div class="demo darkbox" id="color">#8464F6</div><label class="row">选择颜色<input type="color" value="#8464F6"></label>',
+ '<div class="demo">电脑　→　手机<p>旅行照片.zip　·　24 MB</p><progress value="0" max="100"></progress></div><button class="primary" id="go">模拟发送</button>'
+ ][i]+'<p></p>'
+ const go=$('#go')
+ if(i===0)go.onclick=()=>{$('#result').textContent='少即是多。';go.hidden=true}
+ if(i===1){$('textarea').value=note;$('textarea').oninput=e=>note=e.target.value}
+ if(i===3){
+ const r=$('dialog input'),c=$('dialog input[type=checkbox]')
+ r.value=size;c.checked=bilingual
+ r.oninput=c.onchange=()=>{size=r.value;bilingual=c.checked;$('.demo').style.fontSize=size+'px';$('output').textContent=size+' px';$('.demo span').hidden=!bilingual}
+ r.oninput()
+ }
+ if(i===4){
+ let sec=0
+ go.onclick=()=>{if(timer){clearInterval(timer);timer=null;go.textContent='继续'}else{go.textContent='暂停';timer=setInterval(()=>$('#clock').textContent=new Date(++sec*1000).toISOString().slice(11,19),1000)}}
+ }
+ if(i===5)$('dialog input').oninput=e=>{const el=$('#color');el.style.background=el.textContent=e.target.value;el.style.textShadow='0 1px 5px #000'}
+ if(i===6)go.onclick=()=>{go.disabled=true;go.textContent='正在发送…';timer=setInterval(()=>{if(($('progress').value+=2)>=100){clearInterval(timer);go.textContent='发送完成'}},40)}
+ modal.showModal()
+}
+modal.onclose=()=>{clearInterval(timer);timer=null}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button')
+ if(b?.dataset.nav!==undefined){search.value='';search.oninput();show(+b.dataset.nav)}
+ if(b?.dataset.tool!==undefined)openTool(+b.dataset.tool)
+})
+document.onkeydown=e=>{
+ if(modal.open)return
+ if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();show(0);search.focus()}
+ if(e.altKey&&/^[1-6]$/.test(e.key)){e.preventDefault();openTool(+e.key-1)}
+ if(e.key==='Escape'){search.value='';search.oninput();show(0)}
+ if(e.key==='Enter'&&document.activeElement===search)grid.querySelector('button:not([hidden])')?.click()
+}
+</script>
+</html>

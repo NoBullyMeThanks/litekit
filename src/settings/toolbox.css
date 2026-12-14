@@ -1,0 +1,416 @@
+.toolbox-home {
+  max-width: 1150px;
+  margin-inline: auto;
+  container-type: inline-size;
+}
+.tool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+@container (min-width:490px) {
+  .tool-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container (min-width:590px) {
+  .tool-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: clamp(10px, 1.5cqw, 17px);
+  }
+}
+.tool-grid .tile {
+  cursor: pointer;
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  box-shadow: var(--shadow-card);
+  color: var(--text-primary);
+}
+.tool-grid .tile[aria-pressed='true'] {
+  border-color: var(--ink);
+}
+.tool-grid .tile:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.tool-grid .tile:active {
+  scale: 0.98;
+}
+.tool-grid kbd {
+  font:
+    12px 'Segoe UI',
+    sans-serif;
+  white-space: nowrap;
+  max-width: 75%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 6px;
+  padding: 2px 6px;
+  color: var(--text-secondary);
+}
+.tool-grid .art svg {
+  flex: none;
+}
+/* 静止时也保留合成层，避免过渡结束时重新对齐像素。 */
+.tool-grid .tile {
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition:
+    transform 0.2s,
+    box-shadow 0.2s,
+    border-color 0.2s,
+    scale 0.2s;
+  border-radius: 20px;
+  position: relative;
+  overflow: hidden;
+  height: clamp(170px, 25vh, 234px);
+  display: block;
+  text-align: left;
+  isolation: isolate;
+  min-width: 0;
+}
+/* 上浮后补齐原来的命中区域，避免指针停在下边缘时反复触发。 */
+.tool-grid .tile:hover::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -4px;
+  height: 5px;
+}
+.tool-grid .tile:hover {
+  overflow: visible;
+  background: var(--bg-card);
+  transform: translate3d(0, -3px, 0);
+  box-shadow: 0 10px 25px #0001;
+  border-color: #8886;
+}
+.tool-grid .top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: absolute;
+  inset: 18px 19px auto;
+  z-index: 2;
+}
+.tool-grid .name {
+  position: absolute;
+  left: 20px;
+  bottom: 19px;
+  font-size: 17px;
+  font-weight: 600;
+  z-index: 2;
+}
+
+.tool-grid .art {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  width: 61%;
+  height: 72%;
+  display: grid;
+  place-items: center;
+  scale: 1;
+  will-change: transform;
+  transition: transform 0.35s;
+  transform: translateY(0);
+}
+.tool-grid .tile:hover .art {
+  transform: translateY(-4px);
+}
+
+.tool-grid .wave {
+  --blue: #455ce4;
+  --cyan: #00bda9;
+  width: 100%;
+  max-width: 176px;
+  height: 96px;
+  display: flex;
+  align-items: center;
+  gap: 1.6%;
+  filter: drop-shadow(0 3px 4px #1373d51c);
+}
+[data-theme='dark'] .tool-grid .wave {
+  --blue: #8394ff;
+  --cyan: #38ead3;
+}
+.tool-grid .wave i {
+  background: color-mix(in oklch, var(--cyan) var(--mix), var(--blue));
+  flex: 1;
+  border-radius: 8px;
+}
+.tool-grid .land {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 6px 5px #0002);
+  position: absolute;
+}
+.tool-grid .land .corners {
+  scale: 1;
+  transition: scale 0.3s;
+  transform-origin: center;
+}
+.tool-grid .tile:hover .corners {
+  scale: 1.08;
+}
+.tool-grid .paper {
+  position: absolute;
+  color: #242426;
+  border: 1px solid #e4ac382e;
+  border-radius: 7px;
+  transform: rotate(-8deg);
+  width: 94px;
+  height: 85px;
+  padding: 15px;
+  transition: transform 0.3s;
+}
+.tool-grid .back {
+  transform: rotate(9deg) translate(9px, 1px);
+}
+.tool-grid .tile .back,
+.tool-grid .dictionary,
+.tool-grid .transfer svg:last-child {
+  will-change: transform;
+}
+.tool-grid .tile:hover .back {
+  transform: rotate(18deg) translate(13px, 1px);
+}
+.tool-grid .paper b {
+  display: block;
+  margin: 7px 0;
+  height: 3px;
+  border-radius: 2px;
+}
+.tool-grid .paper b:first-child {
+  width: 58%;
+}
+.tool-grid .paper b:last-child {
+  width: 76%;
+}
+
+.tool-grid .watch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 15px;
+  color: white;
+  font:
+    16px Consolas,
+    monospace;
+  background: #000;
+  border-radius: 15px;
+  border: 1px solid #ffffff36;
+  box-shadow:
+    0 9px 17px #0003,
+    0 0 0 5px #8881;
+}
+.tool-grid .watch:before {
+  content: '';
+  background: #ff2929;
+  box-shadow:
+    0 0 4px #ff2828,
+    0 0 10px #ff1414cc,
+    0 0 17px #ff121280;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+}
+.tool-grid .watch {
+  position: relative;
+  will-change: transform;
+}
+
+@keyframes breathe {
+  to {
+    box-shadow: 0 0 3px #ff282844;
+  }
+}
+.tool-grid .watch:after {
+  content: '';
+  position: absolute;
+  left: 13px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  box-shadow: 0 0 10px #ff2828;
+  opacity: 0;
+  transition: opacity 0.32s;
+  animation: breathe 0.8s ease-in-out infinite alternate paused;
+}
+.tool-grid .tile:hover .watch:after {
+  opacity: 1;
+  animation-play-state: running;
+}
+.tool-grid .lens {
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  border: 5px solid white;
+  box-shadow:
+    0 6px 14px #0003,
+    0 0 0 1px #0002;
+  overflow: hidden;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  background: #eee;
+  gap: 1px;
+}
+.tool-grid .lens b:nth-child(25) {
+  outline: 2px solid white;
+  z-index: 1;
+}
+.tool-grid .chip {
+  color: #fff;
+  padding: 6px 9px;
+  border-radius: 7px;
+  position: absolute;
+  top: 65%;
+  left: 53%;
+  font: 13px Consolas;
+  box-shadow: 0 3px 6px #0002;
+}
+.tool-grid .transfer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+}
+.tool-grid .transfer svg {
+  transition: transform 0.3s;
+}
+.tool-grid .transfer svg:last-child {
+  transform: translateX(0);
+}
+.tool-grid .tile:hover .transfer svg:last-child {
+  transform: translateX(6px);
+}
+
+/* 彩色仅用于工具插画 */
+.tool-grid .land {
+  color: #377ed5;
+  max-width: 170px;
+}
+.tool-grid .paper {
+  background: linear-gradient(145deg, #fff8c7, #ffda70);
+  box-shadow: 0 6px 12px #9a570c28;
+}
+.tool-grid .paper.back {
+  background: #fbb54e;
+}
+.tool-grid .paper b {
+  background: #dcad47;
+}
+.tool-grid .paper b:first-child {
+  background: #ad6d17;
+}
+
+[data-theme='dark'] .tool-grid .watch {
+  border-color: #ffffff42;
+  box-shadow:
+    0 6px 12px #0004,
+    0 0 0 4px #ffffff08;
+}
+.tool-grid .dictionary {
+  width: 118px;
+  height: 118px;
+  transform: rotate(-9deg);
+  filter: drop-shadow(0 6px 5px #132f2933);
+  transition: transform 0.32s;
+  --cover: #32ae94;
+  --shade: #11675f;
+}
+[data-theme='dark'] .tool-grid .dictionary {
+  --cover: #4ebfa9;
+  --shade: #1a776d;
+}
+.tool-grid .tile:hover .dictionary {
+  transform: rotate(-3deg);
+}
+.tool-grid .chip {
+  background: #392865;
+}
+.tool-grid .transfer svg {
+  filter: drop-shadow(0 4px 4px #09668522);
+}
+.tool-grid .transfer svg:first-child {
+  width: 49%;
+  color: #2685bc;
+  fill: #8fd7fa88;
+}
+.tool-grid .transfer svg:last-child {
+  width: 32%;
+  color: #00a797;
+  fill: #73efd577;
+}
+.tool-grid .transfer svg:nth-child(2) {
+  width: 19%;
+  color: #000;
+  filter: none;
+}
+[data-theme='dark'] .tool-grid .transfer svg:first-child {
+  color: #86caff;
+  fill: #284965;
+}
+[data-theme='dark'] .tool-grid .transfer svg:nth-child(2) {
+  color: #eee;
+}
+[data-theme='dark'] .tool-grid .transfer svg:last-child {
+  color: #63e4cf;
+  fill: #194b48;
+}
+.tool-grid .art {
+  grid-template-columns: minmax(0, 1fr);
+}
+.tool-grid .watch {
+  width: max-content;
+}
+
+.tool-grid .art {
+  width: 72%;
+  max-width: 200px;
+  pointer-events: none;
+}
+.tool-grid .name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  right: 18px;
+  gap: 4px;
+  line-height: 1.2;
+}
+@container (max-width:800px) {
+  .tool-grid .art {
+    scale: 0.82;
+    width: 84%;
+  }
+  .tool-grid .top {
+    inset: 12px 12px auto;
+  }
+  .tool-grid .name {
+    left: 12px;
+    bottom: 12px;
+    right: 12px;
+    font-size: 15px;
+  }
+}
+@container (min-width:590px) and (max-width:680px) {
+  .tool-grid .art {
+    scale: 0.76;
+    width: 98%;
+  }
+  .tool-grid .top {
+    inset: 10px 10px auto;
+  }
+  .tool-grid .name {
+    font-size: 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-grid .tile,
+  .tool-grid .tile *,
+  .tool-grid .watch:after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
