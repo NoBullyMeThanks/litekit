@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -59,6 +59,13 @@ export function DockApp() {
     edge: 'none',
     hidden: false,
   });
+  const [previewEdge, setPreviewEdge] = useState<DockEdge>('none');
+  const [surfaceAnim, setSurfaceAnim] = useState<
+    'none' | 'enter' | 'exit' | 'morph-out' | 'morph-in' | 'snap'
+  >('none');
+  const [clickedBtn, setClickedBtn] = useState<string | null>(null);
+  const surfaceAnimTimerRef = useRef<number | null>(null);
+  const clickAnimTimerRef = useRef<number | null>(null);
   const [subStatus, setSubStatus] = useState<SubtitleStatusEvent>({
     running: false,
     click_through: false,
@@ -102,14 +109,62 @@ export function DockApp() {
     listen<RecorderStatusEvent>('recorder:status', (e) => setRecStatus(e.payload)).then((fn) =>
       unlisteners.push(fn),
     );
+    const playSurfaceAnim = (
+      anim: 'none' | 'enter' | 'exit' | 'morph-out' | 'morph-in' | 'snap',
+      clearAfterMs?: number,
+    ) => {
+      if (surfaceAnimTimerRef.current) window.clearTimeout(surfaceAnimTimerRef.current);
+      setSurfaceAnim(anim);
+      if (clearAfterMs) {
+        surfaceAnimTimerRef.current = window.setTimeout(() => setSurfaceAnim('none'), clearAfterMs);
+      }
+    };
+
     listen<DockStateEvent>('dock:state', (e) => setDockState(e.payload)).then((fn) =>
       unlisteners.push(fn),
     );
+    listen<DockEdge>('dock:preview', (e) => setPreviewEdge(e.payload)).then((fn) =>
+      unlisteners.push(fn),
+    );
+    listen<string>('dock:appear', (e) => {
+      if (e.payload === 'in') {
+        playSurfaceAnim('enter', 220);
+      } else if (e.payload === 'out') {
+        playSurfaceAnim('exit', 180);
+      }
+    }).then((fn) => unlisteners.push(fn));
+    listen<string>('dock:morph', (e) => {
+      if (e.payload === 'out') {
+        playSurfaceAnim('morph-out');
+      } else if (e.payload === 'in') {
+        playSurfaceAnim('morph-in', 210);
+      } else if (e.payload === 'snap') {
+        playSurfaceAnim('snap', 200);
+      } else {
+        playSurfaceAnim('none');
+      }
+    }).then((fn) => unlisteners.push(fn));
 
     return () => {
       unlisteners.forEach((fn) => fn());
     };
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (surfaceAnimTimerRef.current) window.clearTimeout(surfaceAnimTimerRef.current);
+      if (clickAnimTimerRef.current) window.clearTimeout(clickAnimTimerRef.current);
+    };
+  }, []);
+
+  const triggerClickPop = (key: string) => {
+    setClickedBtn(null);
+    window.requestAnimationFrame(() => {
+      setClickedBtn(key);
+      if (clickAnimTimerRef.current) window.clearTimeout(clickAnimTimerRef.current);
+      clickAnimTimerRef.current = window.setTimeout(() => setClickedBtn(null), 260);
+    });
+  };
 
   const onDragStart = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('button')) return;
@@ -141,14 +196,43 @@ export function DockApp() {
   };
 
   const btnBase =
-    'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]';
+    'text-[var(--text-primary)]/80 hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--text-primary)]';
 
   const iconBtnBase =
-    'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]';
+    'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle-hover)]';
 
-  const toolBtnLayout = isVertical
-    ? 'w-full px-1 py-1 rounded-xl text-[11px] leading-none font-medium flex flex-col items-center justify-center gap-0.5 whitespace-nowrap transition cursor-pointer'
-    : 'px-1.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer';
+  const btnMotion = isVertical
+    ? 'transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 active:duration-75'
+    : 'transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 hover:-translate-y-[1px] active:scale-90 active:translate-y-0 active:duration-75';
+
+  const toolBtnLayout = `group w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${btnMotion}`;
+  const ctrlBtnLayout = `group w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${btnMotion}`;
+  const iconMotion =
+    'shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-110 group-active:scale-95';
+
+  const previewIndicatorClass = (() => {
+    switch (previewEdge) {
+      case 'top':
+        return 'top-0.5 inset-x-0 h-[3px] flex items-center justify-center';
+      case 'bottom':
+        return 'bottom-0.5 inset-x-0 h-[3px] flex items-center justify-center';
+      case 'left':
+        return 'left-0.5 inset-y-0 w-[3px] flex items-center justify-center';
+      case 'right':
+        return 'right-0.5 inset-y-0 w-[3px] flex items-center justify-center';
+      default:
+        return 'hidden';
+    }
+  })();
+
+  const previewBarSize =
+    previewEdge === 'left' || previewEdge === 'right'
+      ? isVertical
+        ? 'w-[3px] h-20 rounded-full'
+        : 'w-[3px] h-5 rounded-full'
+      : isVertical
+        ? 'h-[3px] w-5 rounded-full'
+        : 'h-[3px] w-24 rounded-full';
 
   const edgeHandleWrapClass = (() => {
     switch (dockState.edge) {
@@ -167,9 +251,28 @@ export function DockApp() {
 
   const edgeHandlePillClass = isVertical ? 'w-[5px] h-16 rounded-full' : 'h-[5px] w-20 rounded-full';
 
+  const surfaceAnimClass = (() => {
+    switch (surfaceAnim) {
+      case 'enter':
+        return 'dock-enter';
+      case 'exit':
+        return 'dock-exit';
+      case 'morph-out':
+        return 'dock-morph-out';
+      case 'morph-in':
+        if (dockState.edge === 'left') return 'dock-morph-in-left';
+        if (dockState.edge === 'right') return 'dock-morph-in-right';
+        return 'dock-morph-in';
+      case 'snap':
+        return 'dock-snap-settle';
+      default:
+        return '';
+    }
+  })();
+
   return (
     <div data-theme={theme} className="relative w-full h-full bg-transparent overflow-hidden">
-      {/* 缩进桌面边缘后露出的极简边沿触控条 */}
+      {/* 缩进桌面边缘后露出的极简边沿触控条（日间/夜间模式统一使用深色主题配色） */}
       {dockState.edge !== 'none' && (
         <div
           className={`pointer-events-none absolute z-20 transition-opacity duration-150 ${edgeHandleWrapClass} ${
@@ -177,151 +280,167 @@ export function DockApp() {
           }`}
         >
           <div
-            className={`${edgeHandlePillClass} border transition-colors ${
-              isLight
-                ? 'bg-[#141413]/55 border-white/70 shadow-sm'
-                : 'bg-[#f2f2ef]/70 border-black/50 shadow-sm'
-            }`}
+            className={`${edgeHandlePillClass} border bg-[#f2f2ef]/70 border-black/50 shadow-sm`}
           />
         </div>
       )}
 
-      {/* 主悬浮工具栏本体：上下边横向 / 左右边纵向自适应排布 */}
+      {/* 拖近可吸附屏幕边缘时的磁吸方向呼吸提示条（独立 GPU 合成层，零主线程重绘） */}
+      {previewEdge !== 'none' && !isRetracted && (
+        <div className={`pointer-events-none absolute z-30 ${previewIndicatorClass}`}>
+          <div className={`${previewBarSize} bg-[var(--ink)] dock-edge-pulse`} />
+        </div>
+      )}
+
+      {/* 极简纯图标悬浮工具栏：上下边横向 / 左右边纵向自适应排布 */}
       <div
         onMouseDown={onDragStart}
-        className={`w-full h-full border cursor-grab active:cursor-grabbing transition-[opacity,background-color,border-color] duration-150 ${surfaceRadiusForEdge(
+        className={`w-full h-full border cursor-grab active:cursor-grabbing will-change-[transform,opacity] transition-[opacity,background-color,border-color] duration-150 ${surfaceRadiusForEdge(
           dockState.edge,
         )} ${
           isVertical
-            ? 'px-1.5 py-2.5 flex flex-col items-center justify-between gap-1'
-            : 'px-2.5 flex flex-row items-center justify-between gap-1'
-        } ${
-          'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]'
-        } ${isRetracted ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+            ? 'py-2 flex flex-col items-center justify-between'
+            : 'px-2.5 flex flex-row items-center justify-between'
+        } bg-[var(--bg-elevated)] text-[var(--text-primary)] ${
+          previewEdge !== 'none' ? 'border-[var(--ink)]/55' : 'border-[var(--border-card)]'
+        } ${surfaceAnimClass} ${isRetracted ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
       >
         {/* 拖拽把手 */}
         {isVertical ? (
-          <GripHorizontal className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+          <GripHorizontal className="w-4 h-4 shrink-0 text-[var(--text-muted)]/75 transition-transform duration-200" />
         ) : (
-          <GripVertical className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+          <GripVertical className="w-4 h-4 shrink-0 text-[var(--text-muted)]/75 transition-transform duration-200" />
         )}
 
-        {/* 工具快捷入口 */}
+        {/* 工具快捷入口（纯图标） */}
         <div
           className={
             isVertical
-              ? 'w-full flex flex-col items-center gap-1'
+              ? 'flex flex-col items-center gap-0.5'
               : 'flex flex-row items-center gap-0.5'
           }
         >
           <button
             type="button"
-            onClick={() =>
+            aria-label="截图与识字"
+            onClick={() => {
+              triggerClickPop('screenshot');
               invoke('start_screenshot', { hideSettings: false }).catch((err) =>
                 invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
-              )
-            }
+              );
+            }}
             title={`截图与识字 (${settings?.hotkeys.screenshot || 'Alt+1'})`}
-            className={`${toolBtnLayout} ${btnBase}`}
+            className={`${toolBtnLayout} ${btnBase} ${
+              clickedBtn === 'screenshot' ? 'dock-icon-pop' : ''
+            }`}
           >
-            <Camera className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
-            <span>截图</span>
+            <Camera className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
           </button>
 
           <button
             type="button"
-            onClick={() =>
+            aria-label="桌面便签"
+            onClick={() => {
+              triggerClickPop('note');
               invoke('note_create').catch((err) =>
                 invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
-              )
-            }
+              );
+            }}
             title={`桌面便签 (${settings?.hotkeys.note || 'Alt+2'})`}
-            className={`${toolBtnLayout} ${btnBase}`}
+            className={`${toolBtnLayout} ${btnBase} ${
+              clickedBtn === 'note' ? 'dock-icon-pop' : ''
+            }`}
           >
-            <StickyNote className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
-            <span>便签</span>
+            <StickyNote className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
           </button>
 
           <button
             type="button"
-            onClick={() =>
+            aria-label="轻量词典"
+            onClick={() => {
+              triggerClickPop('dict');
               invoke('open_dict_window_cmd', { initialQuery: null }).catch((err) =>
                 invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
-              )
-            }
+              );
+            }}
             title={`轻量词典 (${settings?.hotkeys.dictionary || 'Alt+3'})`}
-            className={`${toolBtnLayout} ${btnBase}`}
+            className={`${toolBtnLayout} ${btnBase} ${
+              clickedBtn === 'dict' ? 'dock-icon-pop' : ''
+            }`}
           >
-            <BookOpen className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
-            <span>词典</span>
+            <BookOpen className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
           </button>
 
           <button
             type="button"
+            aria-label="实时字幕"
             disabled={startingSub}
-            onClick={handleToggleSubtitle}
+            onClick={() => {
+              triggerClickPop('subtitle');
+              void handleToggleSubtitle();
+            }}
             title={`实时字幕 (${settings?.hotkeys.toggle_subtitle || 'Alt+4'})`}
             className={`${toolBtnLayout} disabled:opacity-60 ${
               subStatus.running
                 ? 'bg-[var(--ink)] text-[var(--ink-contrast)] hover:bg-[var(--ink)]'
                 : btnBase
-            }`}
+            } ${clickedBtn === 'subtitle' ? 'dock-icon-pop' : ''}`}
           >
             {startingSub ? (
-              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+              <Loader2 className="w-[18px] h-[18px] shrink-0 animate-spin" strokeWidth={1.85} />
             ) : (
-              <AudioLines
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  subStatus.running ? 'text-[var(--ink-contrast)]' : 'text-[var(--text-primary)]'
-                }`}
-              />
+              <AudioLines className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
             )}
-            <span>字幕</span>
           </button>
 
           <button
             type="button"
-            onClick={() =>
+            aria-label={isRecording ? '停止录屏' : '轻量录屏'}
+            onClick={() => {
+              triggerClickPop('recorder');
               invoke('start_recorder_selector', { hideSettings: false }).catch((err) =>
                 invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
-              )
+              );
+            }}
+            title={
+              isRecording
+                ? '停止录屏'
+                : `轻量录屏 (${settings?.hotkeys.recorder || 'Alt+5'})`
             }
-            title={`轻量录屏 (${settings?.hotkeys.recorder || 'Alt+5'})`}
             className={`${toolBtnLayout} ${
               isRecording
                 ? 'bg-[var(--ink)] text-[var(--ink-contrast)] hover:bg-[var(--ink)]'
                 : btnBase
-            }`}
+            } ${clickedBtn === 'recorder' ? 'dock-icon-pop' : ''}`}
           >
             <Video
-              className={`w-3.5 h-3.5 shrink-0 ${
-                isRecording
-                  ? 'text-[var(--ink-contrast)] animate-pulse'
-                  : 'text-[var(--text-primary)]'
-              }`}
+              className={`w-[18px] h-[18px] ${iconMotion} ${isRecording ? 'animate-pulse' : ''}`}
+              strokeWidth={1.85}
             />
-            <span>{isRecording ? '停止' : '录屏'}</span>
           </button>
 
           <button
             type="button"
-            onClick={() =>
+            aria-label="屏幕取色器"
+            onClick={() => {
+              triggerClickPop('picker');
               invoke('start_color_picker', { hideSettings: false }).catch((err) =>
                 invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
-              )
-            }
+              );
+            }}
             title={`屏幕取色器 (${settings?.hotkeys.color_picker || 'Alt+6'})`}
-            className={`${toolBtnLayout} ${btnBase}`}
+            className={`${toolBtnLayout} ${btnBase} ${
+              clickedBtn === 'picker' ? 'dock-icon-pop' : ''
+            }`}
           >
-            <Pipette className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
-            <span>取色</span>
+            <Pipette className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
           </button>
         </div>
 
         {/* 分割线 */}
         <div
           className={`shrink-0 ${
-            isVertical ? 'h-px w-6' : 'w-px h-4'
+            isVertical ? 'h-px w-5' : 'w-px h-4'
           } bg-[var(--border-hairline)]`}
         />
 
@@ -333,29 +452,51 @@ export function DockApp() {
         >
           <button
             type="button"
-            onClick={handleToggleTheme}
-            className={`p-1.5 rounded-full transition cursor-pointer ${iconBtnBase}`}
+            aria-label={isLight ? '切换夜间模式' : '切换日间模式'}
+            onClick={() => {
+              triggerClickPop('theme');
+              void handleToggleTheme();
+            }}
+            className={`${ctrlBtnLayout} ${iconBtnBase} ${
+              clickedBtn === 'theme' ? 'dock-icon-pop' : ''
+            }`}
             title={isLight ? '切换夜间模式' : '切换日间模式'}
           >
-            {isLight ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+            {isLight ? (
+              <Moon className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
+            ) : (
+              <Sun className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
+            )}
           </button>
 
           <button
             type="button"
-            onClick={() => invoke('open_main_from_dock').catch(() => {})}
-            className={`p-1.5 rounded-full transition cursor-pointer ${iconBtnBase}`}
+            aria-label="展开完整主界面"
+            onClick={() => {
+              triggerClickPop('expand');
+              invoke('open_main_from_dock').catch(() => {});
+            }}
+            className={`${ctrlBtnLayout} ${iconBtnBase} ${
+              clickedBtn === 'expand' ? 'dock-icon-pop' : ''
+            }`}
             title="展开完整主界面"
           >
-            <Maximize2 className="w-3.5 h-3.5" />
+            <Maximize2 className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
           </button>
 
           <button
             type="button"
-            onClick={() => invoke('close_dock_mode').catch(() => {})}
-            className={`p-1.5 rounded-full transition cursor-pointer ${iconBtnBase}`}
+            aria-label="隐藏至系统托盘"
+            onClick={() => {
+              triggerClickPop('close');
+              invoke('close_dock_mode').catch(() => {});
+            }}
+            className={`${ctrlBtnLayout} ${iconBtnBase} ${
+              clickedBtn === 'close' ? 'dock-icon-pop' : ''
+            }`}
             title="隐藏至系统托盘"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
           </button>
         </div>
       </div>

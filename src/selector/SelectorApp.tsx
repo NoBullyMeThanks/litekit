@@ -10,6 +10,7 @@ import {
   Circle,
   Download,
   Grid2x2,
+  GripVertical,
   Maximize2,
   MousePointer2,
   Pencil,
@@ -132,13 +133,13 @@ function drawMosaicStroke(
 ) {
   if (!sourceImageData || points.length === 0) return;
   const block = Math.max(8, Math.round(brushSize * 0.65));
-  const drawn = new Set<string>();
+  const drawn = new Set<number>();
   const { data, width: imgW, height: imgH } = sourceImageData;
 
   const stampCell = (cx: number, cy: number) => {
     const gx = Math.floor(cx / block) * block;
     const gy = Math.floor(cy / block) * block;
-    const key = `${gx},${gy}`;
+    const key = ((gx & 0xffff) << 16) | (gy & 0xffff);
     if (drawn.has(key)) return;
     drawn.add(key);
 
@@ -231,6 +232,7 @@ export function SelectorApp() {
   const triggerAt = Number(params.get('t') ?? '0');
   const enableWindowDetect = true;
 
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bitmapRef = useRef<ImageBitmap | null>(null);
   const sourceImageDataRef = useRef<ImageData | null>(null);
@@ -247,6 +249,11 @@ export function SelectorApp() {
   const [color, setColor] = useState(COLORS[0]);
   const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTHS[1]);
   const [floatingTip, setFloatingTip] = useState<FloatingTip | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const [customToolbarPos, setCustomToolbarPos] = useState<{ left: number; top: number } | null>(
+    null,
+  );
+  const [isDraggingToolbar, setIsDraggingToolbar] = useState(false);
 
   const showTip = useCallback((el: HTMLElement, label: string, shortcut?: string) => {
     const rect = el.getBoundingClientRect();
@@ -275,6 +282,8 @@ export function SelectorApp() {
   useEffect(() => {
     if (!selection || isCreating) {
       setFloatingTip(null);
+      setCustomToolbarPos(null);
+      setIsDraggingToolbar(false);
     }
   }, [selection, isCreating]);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
@@ -345,6 +354,15 @@ export function SelectorApp() {
         pushed: boolean;
       }
     | { type: 'ann-point'; id: string; which: 'start' | 'end'; orig: Annotation; pushed: boolean }
+    | {
+        type: 'toolbar-move';
+        startX: number;
+        startY: number;
+        origLeft: number;
+        origTop: number;
+        width: number;
+        height: number;
+      }
   >({ type: 'none' });
 
   const findHoverWindowAtPhys = useCallback(
@@ -352,8 +370,10 @@ export function SelectorApp() {
       if (!enableWindowDetect) return null;
       const meta = metaRef.current;
       if (!meta || !meta.windows || meta.windows.length === 0) return null;
+      const cx = Math.max(0, Math.min(meta.width - 1, px));
+      const cy = Math.max(0, Math.min(meta.height - 1, py));
       for (const win of meta.windows) {
-        if (px >= win.x && px < win.x + win.w && py >= win.y && py < win.y + win.h) {
+        if (cx >= win.x && cx < win.x + win.w && cy >= win.y && cy < win.y + win.h) {
           return win;
         }
       }
@@ -491,7 +511,27 @@ export function SelectorApp() {
     };
   }, [monitorIdx, findHoverWindowAtPhys]);
 
-  // 主画布 60fps 重绘：仅当本屏处于激活态或拥有选区时才绘制暗色遮罩，其余屏幕保持原样明亮
+  // 底层静态冻结画面仅绘制一次（及窗口 resize 时），避免每帧重复绘制两遍 4K 全屏 bitmap
+  const drawBackground = useCallback(() => {
+    const bg = bgCanvasRef.current;
+    const bitmap = bitmapRef.current;
+    if (!bg || !bitmap) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const dpr = window.devicePixelRatio || 1;
+    const tw = Math.round(vw * dpr);
+    const th = Math.round(vh * dpr);
+    if (bg.width !== tw || bg.height !== th) {
+      bg.width = tw;
+      bg.height = th;
+    }
+    const ctx = bg.getContext('2d', { alpha: false });
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.drawImage(bitmap, 0, 0, vw, vh);
+  }, []);
+
+  // 顶层交互画布：用 4 块暗色遮罩环绕挖空选区 + 绘制标注，完全省去每帧 2 次 4K 全屏 drawImage
   const redraw = useCallback(() => {
     const canvas = canvasRef.current;
     const bitmap = bitmapRef.current;
@@ -500,9 +540,11 @@ export function SelectorApp() {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const dpr = window.devicePixelRatio || 1;
-    if (canvas.width !== Math.round(vw * dpr) || canvas.height !== Math.round(vh * dpr)) {
-      canvas.width = Math.round(vw * dpr);
-      canvas.height = Math.round(vh * dpr);
+    const tw = Math.round(vw * dpr);
+    const th = Math.round(vh * dpr);
+    if (canvas.width !== tw || canvas.height !== th) {
+      canvas.width = tw;
+      canvas.height = th;
     }
 
     const ctx = canvas.getContext('2d');
@@ -512,31 +554,35 @@ export function SelectorApp() {
     const scaleY = bitmap.height / vh;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // 1. 底层 1:1 原生画面
-    ctx.drawImage(bitmap, 0, 0, vw, vh);
+    ctx.clearRect(0, 0, vw, vh);
 
-    // 2. 仅鼠标当前所在屏（或已框选屏）进入暗色截屏遮罩态，其余副屏保持正常亮度
-    if (isActiveMonitor || selection) {
+    const drawDimAround = (rx: number, ry: number, rw: number, rh: number) => {
       ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-      ctx.fillRect(0, 0, vw, vh);
-    }
+      if (ry > 0) ctx.fillRect(0, 0, vw, ry);
+      const bottom = ry + rh;
+      if (bottom < vh) ctx.fillRect(0, bottom, vw, vh - bottom);
+      if (rx > 0) ctx.fillRect(0, ry, rx, rh);
+      const right = rx + rw;
+      if (right < vw) ctx.fillRect(right, ry, vw - right, rh);
+    };
 
-    // 3. 高亮挖空选区（已选区优先；未选区时自动高亮鼠标悬停识别到的软件窗口）
     if (selection && selection.w >= 2 && selection.h >= 2) {
       const { x, y, w, h } = selection;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(x, y, w, h);
-      ctx.clip();
+      drawDimAround(x, y, w, h);
 
-      ctx.drawImage(bitmap, 0, 0, vw, vh);
-      for (const ann of annotations) {
-        renderAnnotation(ctx, ann, sourceImageDataRef.current, scaleX, scaleY);
+      if (annotations.length > 0 || draftAnn) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, y, w, h);
+        ctx.clip();
+        for (const ann of annotations) {
+          renderAnnotation(ctx, ann, sourceImageDataRef.current, scaleX, scaleY);
+        }
+        if (draftAnn) {
+          renderAnnotation(ctx, draftAnn, sourceImageDataRef.current, scaleX, scaleY);
+        }
+        ctx.restore();
       }
-      if (draftAnn) {
-        renderAnnotation(ctx, draftAnn, sourceImageDataRef.current, scaleX, scaleY);
-      }
-      ctx.restore();
 
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.5;
@@ -547,20 +593,22 @@ export function SelectorApp() {
       const hw = Math.max(1, Math.min(hoverWin.w / scaleX, vw - hx));
       const hh = Math.max(1, Math.min(hoverWin.h / scaleY, vh - hy));
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(hx, hy, hw, hh);
-      ctx.clip();
-      ctx.drawImage(bitmap, 0, 0, vw, vh);
-      ctx.restore();
+      drawDimAround(hx, hy, hw, hh);
 
       ctx.save();
       ctx.strokeStyle = 'rgba(255,255,255,0.9)';
       ctx.lineWidth = 2;
       ctx.strokeRect(hx + 1, hy + 1, Math.max(0, hw - 2), Math.max(0, hh - 2));
       ctx.restore();
+    } else if (isActiveMonitor) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+      ctx.fillRect(0, 0, vw, vh);
     }
   }, [isActiveMonitor, otherHasSelection, selection, hoverWin, annotations, draftAnn]);
+
+  useEffect(() => {
+    if (ready) drawBackground();
+  }, [ready, drawBackground]);
 
   useEffect(() => {
     if (ready) redraw();
@@ -569,10 +617,13 @@ export function SelectorApp() {
   // 监听窗口物理尺寸调整后立即重绘，避免高分屏瞬时拉伸
   useEffect(() => {
     if (!ready) return;
-    const onResize = () => redraw();
+    const onResize = () => {
+      drawBackground();
+      redraw();
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [ready, redraw]);
+  }, [ready, drawBackground, redraw]);
 
   // 文本输入框挂载后下一帧强制聚焦，防止被画布抢走焦点
   useEffect(() => {
@@ -1074,6 +1125,10 @@ export function SelectorApp() {
           a.id === mode.id ? moveArrowEndpoint(arrow, mode.which, x, y) : a,
         ),
       );
+    } else if (mode.type === 'toolbar-move') {
+      const nx = Math.max(8, Math.min(vw - mode.width - 8, mode.origLeft + (x - mode.startX)));
+      const ny = Math.max(8, Math.min(vh - mode.height - 8, mode.origTop + (y - mode.startY)));
+      setCustomToolbarPos({ left: nx, top: ny });
     } else if (mode.type === 'draw') {
       setDraftAnn((prev) => {
         if (!prev) return null;
@@ -1095,6 +1150,11 @@ export function SelectorApp() {
   const onWindowMouseUp = () => {
     const mode = dragModeRef.current;
     dragModeRef.current = { type: 'none' };
+
+    if (mode.type === 'toolbar-move') {
+      setIsDraggingToolbar(false);
+      return;
+    }
 
     if (mode.type === 'create') {
       setIsCreating(false);
@@ -1230,20 +1290,29 @@ export function SelectorApp() {
     [annotations, selectedAnnId, selection],
   );
 
-  // 计算工具栏锚点位置：优先选区正下方，空间不足翻到上方，全屏时贴选区右下内侧
+  // 计算工具栏锚点位置：若用户手动拖动过则优先使用拖动位置（并约束在视口内），
+  // 否则自动停靠在选区正下方，空间不足翻到上方，全屏时贴选区右下内侧
   const toolbarPos = (() => {
     if (!selection || isCreating) return null;
     const tbW =
       selectorMode === 'record'
         ? recFormat === 'mp4'
-          ? 326
-          : 256
+          ? 348
+          : 278
         : tool !== 'select' || selectedAnnId
-          ? 704
-          : 572;
+          ? 726
+          : 594;
     const tbH = 44;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
+    if (customToolbarPos) {
+      const actualW = toolbarRef.current?.offsetWidth || tbW;
+      const actualH = toolbarRef.current?.offsetHeight || tbH;
+      return {
+        left: Math.max(8, Math.min(vw - actualW - 8, customToolbarPos.left)),
+        top: Math.max(8, Math.min(vh - actualH - 8, customToolbarPos.top)),
+      };
+    }
     let left = selection.x + selection.w - tbW;
     left = Math.max(10, Math.min(vw - tbW - 10, left));
     let top = selection.y + selection.h + 10;
@@ -1255,6 +1324,25 @@ export function SelectorApp() {
     }
     return { left, top };
   })();
+
+  const onToolbarMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (!toolbarPos) return;
+    hideTip();
+    const rect = toolbarRef.current?.getBoundingClientRect();
+    dragModeRef.current = {
+      type: 'toolbar-move',
+      startX: e.clientX,
+      startY: e.clientY,
+      origLeft: rect ? rect.left : toolbarPos.left,
+      origTop: rect ? rect.top : toolbarPos.top,
+      width: rect ? rect.width : 594,
+      height: rect ? rect.height : 44,
+    };
+    setIsDraggingToolbar(true);
+  };
 
   const physW = selection && bitmapRef.current
     ? Math.round((selection.w * bitmapRef.current.width) / window.innerWidth)
@@ -1297,6 +1385,10 @@ export function SelectorApp() {
       onContextMenu={onContextMenu}
     >
       <canvas
+        ref={bgCanvasRef}
+        className="fixed inset-0 block w-full h-full pointer-events-none"
+      />
+      <canvas
         ref={canvasRef}
         onMouseDown={onCanvasMouseDown}
         onDoubleClick={() => {
@@ -1308,7 +1400,7 @@ export function SelectorApp() {
             }
           }
         }}
-        className={`block w-full h-full ${
+        className={`relative z-10 block w-full h-full ${
           hoverAnnId || (selection && tool === 'select') ? 'cursor-move' : 'cursor-crosshair'
         }`}
       />
@@ -1461,14 +1553,23 @@ export function SelectorApp() {
         </div>
       )}
 
-      {/* 极简一体化悬浮操作工具栏（录屏模式 / 截图与识字模式） */}
+      {/* 极简一体化悬浮操作工具栏（录屏模式 / 截图与识字模式，支持拖拽移动避免遮挡标注区域） */}
       {toolbarPos && selectorMode === 'record' && (
         <div
-          className="fixed z-30 flex items-center gap-1.5 px-2 py-1.5 rounded-xl bg-zinc-950/92 border border-white/15 backdrop-blur-md shadow-2xl text-zinc-200"
+          ref={toolbarRef}
+          className={`fixed z-30 flex items-center gap-1.5 px-2 py-1.5 rounded-xl bg-zinc-950/92 border border-white/15 backdrop-blur-md shadow-2xl text-zinc-200 select-none ${
+            isDraggingToolbar ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
           style={{ left: toolbarPos.left, top: toolbarPos.top }}
-          onMouseDown={(e) => e.stopPropagation()}
+          onMouseDown={onToolbarMouseDown}
           onMouseLeave={hideTip}
         >
+          <div
+            className="flex items-center pr-0.5 text-zinc-500 hover:text-zinc-300"
+            {...tipBind('拖动工具栏')}
+          >
+            <GripVertical className="w-3.5 h-3.5" />
+          </div>
           <div className="flex items-center rounded-lg bg-white/[0.06] p-0.5 text-[11px] font-mono">
             <button
               onClick={() => setRecFormat('mp4')}
@@ -1536,11 +1637,20 @@ export function SelectorApp() {
 
       {toolbarPos && selectorMode === 'screenshot' && (
         <div
-          className="fixed z-30 flex items-center gap-1 px-2 py-1.5 rounded-xl bg-zinc-950/92 border border-white/15 backdrop-blur-md shadow-2xl text-zinc-200"
+          ref={toolbarRef}
+          className={`fixed z-30 flex items-center gap-1 px-2 py-1.5 rounded-xl bg-zinc-950/92 border border-white/15 backdrop-blur-md shadow-2xl text-zinc-200 select-none ${
+            isDraggingToolbar ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
           style={{ left: toolbarPos.left, top: toolbarPos.top }}
-          onMouseDown={(e) => e.stopPropagation()}
+          onMouseDown={onToolbarMouseDown}
           onMouseLeave={hideTip}
         >
+          <div
+            className="flex items-center pr-0.5 text-zinc-500 hover:text-zinc-300"
+            {...tipBind('拖动工具栏')}
+          >
+            <GripVertical className="w-3.5 h-3.5" />
+          </div>
           {(
             [
               ['select', MousePointer2, '选择 / 编辑标注'],

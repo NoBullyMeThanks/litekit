@@ -1,4 +1,6 @@
 use std::fs;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -13,17 +15,30 @@ use crate::AppState;
 
 use super::storage::{self, NoteBounds, NoteImage, NoteRecord};
 
+static NOTES_CONN: OnceLock<Mutex<Option<(PathBuf, Connection)>>> = OnceLock::new();
+
 async fn with_notes<T: Send + 'static>(
     app: &AppHandle,
     operation: impl FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let path = app.path().app_local_data_dir()
+    let dir = app.path().app_local_data_dir()
         .map_err(|error| format!("读取便签数据目录失败：{error}"))?
         .join("notes");
     tauri::async_runtime::spawn_blocking(move || {
-        fs::create_dir_all(&path).map_err(|error| format!("创建便签目录失败：{error}"))?;
-        let mut connection = storage::open(&path.join("notes.sqlite3"))?;
-        operation(&mut connection)
+        let db_path = dir.join("notes.sqlite3");
+        let cell = NOTES_CONN.get_or_init(|| Mutex::new(None));
+        let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_open = match guard.as_ref() {
+            Some((cached_path, _)) => cached_path != &db_path,
+            None => true,
+        };
+        if needs_open {
+            fs::create_dir_all(&dir).map_err(|error| format!("创建便签目录失败：{error}"))?;
+            let conn = storage::open(&db_path)?;
+            *guard = Some((db_path, conn));
+        }
+        let (_, conn) = guard.as_mut().expect("notes connection initialized");
+        operation(conn)
     }).await.map_err(|error| format!("便签任务中断：{error}"))?
 }
 

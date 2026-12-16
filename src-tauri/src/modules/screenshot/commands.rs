@@ -102,10 +102,10 @@ pub async fn start_selector_with_mode(
 
     if hide_settings {
         if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
-            // 最小化而非隐藏，确保软件始终保留在 Windows 任务栏中，用户可随时从任务栏一键切回
+            // 直接最小化（已禁用 DWM 缩放动画），仅等待 40ms DWM 合成一帧即可抓屏，省去原 220ms 盲等
             let minimized_at = Instant::now();
             let _ = win.minimize();
-            tokio::time::sleep(Duration::from_millis(220)).await;
+            tokio::time::sleep(Duration::from_millis(40)).await;
             info!("选区：主界面最小化等待 {}ms", minimized_at.elapsed().as_millis());
         }
     }
@@ -238,11 +238,15 @@ pub async fn get_capture_image(
     monitor_idx: usize,
 ) -> Result<Response, String> {
     let started = Instant::now();
-    let guard = state.pending_captures.lock().await;
-    let bytes = guard
-        .get(&monitor_idx)
-        .map(|c| c.rgba_bytes.clone())
-        .ok_or_else(|| format!("显示器 #{monitor_idx} 没有待处理的截图图像"))?;
+    // 拿到 Arc 引用后立刻释放锁，多显示器并行取图不再串行阻塞
+    let frame = {
+        let guard = state.pending_captures.lock().await;
+        guard
+            .get(&monitor_idx)
+            .cloned()
+            .ok_or_else(|| format!("显示器 #{monitor_idx} 没有待处理的截图图像"))?
+    };
+    let bytes = frame.rgba_bytes.clone();
     info!(
         "选区取图：显示器 #{} {} MB / 拷贝 {}ms",
         monitor_idx,

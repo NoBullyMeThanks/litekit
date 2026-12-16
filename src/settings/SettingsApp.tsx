@@ -1325,20 +1325,30 @@ export function SettingsApp() {
             <button
               type="button"
               onClick={() => invoke('open_dock_mode').catch((err) => showToast('err', String(err)))}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition cursor-pointer"
+              className="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle-hover)] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-[1.03] active:scale-[0.94] active:duration-75 cursor-pointer"
               title="收起为悬浮迷你工具栏"
             >
-              <span className="nav-glyph nav-glyph--panel w-3.5 h-3.5" />
+              <span className="nav-glyph nav-glyph--panel w-3.5 h-3.5 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-110 group-hover:-translate-y-[0.5px] group-active:scale-90" />
               <span>迷你栏</span>
             </button>
 
             <button
               type="button"
               onClick={handleToggleTheme}
-              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition cursor-pointer"
+              className="group p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle-hover)] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 active:duration-75 cursor-pointer"
               title={isLight ? '切换至夜间模式' : '切换至日间模式'}
             >
-              {isLight ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+              {isLight ? (
+                <Moon
+                  key="moon"
+                  className="w-3.5 h-3.5 theme-icon-swap transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-rotate-12"
+                />
+              ) : (
+                <Sun
+                  key="sun"
+                  className="w-3.5 h-3.5 theme-icon-swap transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:rotate-45"
+                />
+              )}
             </button>
 
             <div className="w-px h-3.5 mx-1 bg-[var(--border-hairline)]" />
@@ -1510,7 +1520,8 @@ export function SettingsApp() {
                     title: 'SenseVoice',
                     tags: ['中/英/日/韩/粤', '230 MB', 'CPU'],
                     icon: Zap,
-                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
+                    iconClass:
+                      'bg-gradient-to-br from-amber-400 to-orange-500 text-white shadow-sm shadow-orange-500/25',
                     selectable: {
                       selected: settings.asr_engine === 'sense_voice',
                       onSelect: () => {
@@ -1534,7 +1545,8 @@ export function SettingsApp() {
                       'CUDA / CPU',
                     ],
                     icon: AudioLines,
-                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
+                    iconClass:
+                      'bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm shadow-indigo-500/25',
                     selectable: {
                       selected: settings.asr_engine === 'whisper_turbo',
                       onSelect: () => {
@@ -1573,7 +1585,7 @@ export function SettingsApp() {
                       settings.translator_engine === 'online_free' ? 'app-card-selected' : ''
                     }`}
                   >
-                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-[var(--ink)] text-[var(--ink-contrast)]">
+                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-sm shadow-blue-500/25">
                       <Globe className="w-4 h-4" />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -1639,7 +1651,7 @@ export function SettingsApp() {
                       settings.translator_engine === 'custom_api' ? 'app-card-selected' : ''
                     }`}
                   >
-                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-[var(--ink)] text-[var(--ink-contrast)]">
+                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-gradient-to-br from-fuchsia-500 to-purple-600 text-white shadow-sm shadow-fuchsia-500/25">
                       <Sparkles className="w-4 h-4" />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -1687,7 +1699,8 @@ export function SettingsApp() {
                     title: 'Qwen2.5-1.5B',
                     tags: ['多语种离线', '1.06 GB', '本地模型'],
                     icon: Cpu,
-                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
+                    iconClass:
+                      'bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-sm shadow-emerald-500/25',
                     selectable: {
                       selected: settings.translator_engine === 'qwen25_local',
                       onSelect: () => {
@@ -1716,7 +1729,8 @@ export function SettingsApp() {
                     title: 'PP-OCRv4',
                     tags: ['中英文字', '硬字幕追踪', '15 MB'],
                     icon: ScanText,
-                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
+                    iconClass:
+                      'bg-gradient-to-br from-cyan-400 to-sky-600 text-white shadow-sm shadow-cyan-500/25',
                   })}
                 </FlipFlow>
               </section>
@@ -1732,7 +1746,8 @@ export function SettingsApp() {
                     title: 'ECDICT 全量词库',
                     tags: ['77 万英汉词条', '音标考纲词态', '80 MB'],
                     icon: BookOpen,
-                    iconClass: 'bg-[var(--ink)] text-[var(--ink-contrast)]',
+                    iconClass:
+                      'bg-gradient-to-br from-rose-400 to-pink-600 text-white shadow-sm shadow-rose-500/25',
                   })}
                 </FlipFlow>
               </section>

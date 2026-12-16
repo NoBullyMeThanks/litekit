@@ -35,6 +35,8 @@ export function PickerApp() {
   const [rgb, setRgb] = useState<Rgb>({ r: 0, g: 0, b: 0 });
   const [copied, setCopied] = useState(false);
   const committedRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
+  const pendingPtRef = useRef<{ x: number; y: number } | null>(null);
 
   // 载入本显示器的原生 RGBA 冻结帧（与截图选区同一份抓屏数据）
   useEffect(() => {
@@ -96,7 +98,7 @@ export function PickerApp() {
     return { px, py };
   }, []);
 
-  // 放大镜：逐格填色，边缘自动夹取，中心格描边标记
+  // 放大镜：仅在尺寸变化时分配画布缓冲区，使用单次 GPU nearest-neighbor drawImage 替代 121 次 fillRect
   useEffect(() => {
     if (!ready || !cursor) return;
     const canvas = loupeRef.current;
@@ -105,24 +107,50 @@ export function PickerApp() {
     if (!canvas || !pixels || !bitmap) return;
 
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(LOUPE_SIZE * dpr);
-    canvas.height = Math.round(LOUPE_SIZE * dpr);
+    const targetPx = Math.round(LOUPE_SIZE * dpr);
+    if (canvas.width !== targetPx || canvas.height !== targetPx) {
+      canvas.width = targetPx;
+      canvas.height = targetPx;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
 
     const half = Math.floor(LOUPE_CELLS / 2);
     const cell = LOUPE_SIZE / LOUPE_CELLS;
-    const centerX = Math.floor((cursor.x * bitmap.width) / window.innerWidth);
-    const centerY = Math.floor((cursor.y * bitmap.height) / window.innerHeight);
+    const centerX = Math.max(
+      0,
+      Math.min(bitmap.width - 1, Math.floor((cursor.x * bitmap.width) / window.innerWidth)),
+    );
+    const centerY = Math.max(
+      0,
+      Math.min(bitmap.height - 1, Math.floor((cursor.y * bitmap.height) / window.innerHeight)),
+    );
 
-    for (let row = 0; row < LOUPE_CELLS; row += 1) {
-      for (let col = 0; col < LOUPE_CELLS; col += 1) {
-        const px = Math.max(0, Math.min(bitmap.width - 1, centerX + col - half));
-        const py = Math.max(0, Math.min(bitmap.height - 1, centerY + row - half));
-        const offset = (py * pixels.width + px) * 4;
-        ctx.fillStyle = `rgb(${pixels.data[offset]},${pixels.data[offset + 1]},${pixels.data[offset + 2]})`;
-        ctx.fillRect(col * cell, row * cell, cell + 0.5, cell + 0.5);
+    const sx = centerX - half;
+    const sy = centerY - half;
+    if (sx >= 0 && sy >= 0 && sx + LOUPE_CELLS <= bitmap.width && sy + LOUPE_CELLS <= bitmap.height) {
+      ctx.drawImage(bitmap, sx, sy, LOUPE_CELLS, LOUPE_CELLS, 0, 0, LOUPE_SIZE, LOUPE_SIZE);
+    } else {
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, LOUPE_SIZE, LOUPE_SIZE);
+      const clx = Math.max(0, sx);
+      const cly = Math.max(0, sy);
+      const crx = Math.min(bitmap.width, sx + LOUPE_CELLS);
+      const cry = Math.min(bitmap.height, sy + LOUPE_CELLS);
+      if (crx > clx && cry > cly) {
+        ctx.drawImage(
+          bitmap,
+          clx,
+          cly,
+          crx - clx,
+          cry - cly,
+          (clx - sx) * cell,
+          (cly - sy) * cell,
+          (crx - clx) * cell,
+          (cry - cly) * cell,
+        );
       }
     }
 
@@ -133,6 +161,12 @@ export function PickerApp() {
     ctx.lineWidth = 1;
     ctx.strokeRect(half * cell, half * cell, cell, cell);
   }, [cursor, ready]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
 
   // 完成取色：写剪贴板 → 关闭全屏层 → 弹一条确认提示
   const finish = useCallback(async () => {
@@ -201,8 +235,16 @@ export function PickerApp() {
     <div
       className={`relative w-full h-full overflow-hidden ${cursor ? 'cursor-none' : 'cursor-crosshair'}`}
       onMouseMove={(e) => {
-        setCursor({ x: e.clientX, y: e.clientY });
-        sampleAt(e.clientX, e.clientY);
+        pendingPtRef.current = { x: e.clientX, y: e.clientY };
+        if (rafRef.current === null) {
+          rafRef.current = window.requestAnimationFrame(() => {
+            rafRef.current = null;
+            const pt = pendingPtRef.current;
+            if (!pt) return;
+            setCursor(pt);
+            sampleAt(pt.x, pt.y);
+          });
+        }
       }}
       onMouseLeave={() => setCursor(null)}
       onMouseDown={(e) => {

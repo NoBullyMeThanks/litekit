@@ -96,6 +96,210 @@ pub fn selector_label(session_id: u64, monitor_idx: usize) -> String {
     format!("{SELECTOR_PREFIX}{session_id}-{monitor_idx}")
 }
 
+/// 仅禁用 Windows 11 DWM 窗口显示/隐藏时的默认缩放淡入淡出动画（保留原生圆角），
+/// 避免系统默认动画与自定义高帧率淡入淡出打架。
+#[cfg(windows)]
+fn disable_dwm_open_close_animation(win: &WebviewWindow) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+    };
+    if let Ok(hwnd) = win.hwnd() {
+        let disable: u32 = 1;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                &disable as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn disable_dwm_open_close_animation(_win: &WebviewWindow) {}
+
+/// 通过 Win32 分层窗口 Alpha（DWM GPU 合成，零 WebView2 重绘开销）对普通窗口做高帧率丝滑淡出并隐藏。
+#[cfg(windows)]
+pub async fn fade_out_and_hide_settings(app: &AppHandle) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
+        WS_EX_LAYERED,
+    };
+
+    let Some(win) = app.get_webview_window(SETTINGS_LABEL) else {
+        return;
+    };
+    if !win.is_visible().unwrap_or(false) {
+        return;
+    }
+    let Ok(hwnd) = win.hwnd() else {
+        let _ = win.hide();
+        return;
+    };
+    let hwnd_raw = hwnd.0 as usize;
+
+    let had_layered = unsafe {
+        let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
+        let layered = (ex & WS_EX_LAYERED as i32) != 0;
+        if !layered {
+            SetWindowLongW(
+                hwnd_raw as *mut core::ffi::c_void,
+                GWL_EXSTYLE,
+                ex | WS_EX_LAYERED as i32,
+            );
+        }
+        let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 255, LWA_ALPHA);
+        layered
+    };
+
+    let duration = Duration::from_millis(95);
+    let started = std::time::Instant::now();
+    let mut last_alpha: u8 = 255;
+    loop {
+        let t = (started.elapsed().as_secs_f64() / duration.as_secs_f64()).min(1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let alpha = ((1.0 - eased) * 255.0).round().clamp(0.0, 255.0) as u8;
+        if alpha != last_alpha {
+            last_alpha = alpha;
+            unsafe {
+                let _ = SetLayeredWindowAttributes(
+                    hwnd_raw as *mut core::ffi::c_void,
+                    0,
+                    alpha,
+                    LWA_ALPHA,
+                );
+            }
+        }
+        if t >= 1.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(6)).await;
+    }
+
+    let app_main = app.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_main.get_webview_window(SETTINGS_LABEL) {
+            hide_window_safely(&win);
+        }
+        unsafe {
+            let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 255, LWA_ALPHA);
+            if !had_layered {
+                let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
+                SetWindowLongW(
+                    hwnd_raw as *mut core::ffi::c_void,
+                    GWL_EXSTYLE,
+                    ex & !(WS_EX_LAYERED as i32),
+                );
+            }
+        }
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+}
+
+#[cfg(not(windows))]
+pub async fn fade_out_and_hide_settings(app: &AppHandle) {
+    close_settings_window(app);
+}
+
+/// 若主窗口已在后台保活，通过 Win32 GPU 分层 Alpha 丝滑淡入并提到前台（零 WebView2 重建卡顿）。
+#[cfg(windows)]
+pub async fn fade_in_settings_window(app: &AppHandle) -> Result<(), String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
+        WS_EX_LAYERED,
+    };
+
+    let state = app.state::<crate::AppState>();
+    let warm_hwnd: Option<usize> = app
+        .get_webview_window(SETTINGS_LABEL)
+        .filter(|w| state.settings_ready.load(Ordering::SeqCst) && !w.is_visible().unwrap_or(false))
+        .and_then(|w| w.hwnd().ok().map(|h| h.0 as usize));
+
+    let Some(hwnd_raw) = warm_hwnd else {
+        let app_main = app.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        app.run_on_main_thread(move || {
+            let res = ensure_settings_window(&app_main);
+            let _ = tx.send(res);
+        })
+        .map_err(|e| format!("展开主界面失败: {e}"))?;
+        return rx.await.map_err(|_| "展开主界面中断".to_string())?;
+    };
+
+    let had_layered = unsafe {
+        let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
+        let layered = (ex & WS_EX_LAYERED as i32) != 0;
+        if !layered {
+            SetWindowLongW(
+                hwnd_raw as *mut core::ffi::c_void,
+                GWL_EXSTYLE,
+                ex | WS_EX_LAYERED as i32,
+            );
+        }
+        let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 0, LWA_ALPHA);
+        layered
+    };
+
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_main.get_webview_window(SETTINGS_LABEL) {
+            bring_normal_window_to_front(&win);
+        }
+    });
+
+    let duration = Duration::from_millis(110);
+    let started = std::time::Instant::now();
+    let mut last_alpha: u8 = 0;
+    loop {
+        let t = (started.elapsed().as_secs_f64() / duration.as_secs_f64()).min(1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let alpha = (eased * 255.0).round().clamp(0.0, 255.0) as u8;
+        if alpha != last_alpha {
+            last_alpha = alpha;
+            unsafe {
+                let _ = SetLayeredWindowAttributes(
+                    hwnd_raw as *mut core::ffi::c_void,
+                    0,
+                    alpha,
+                    LWA_ALPHA,
+                );
+            }
+        }
+        if t >= 1.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(6)).await;
+    }
+
+    unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 255, LWA_ALPHA);
+        if !had_layered {
+            let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
+            SetWindowLongW(
+                hwnd_raw as *mut core::ffi::c_void,
+                GWL_EXSTYLE,
+                ex & !(WS_EX_LAYERED as i32),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub async fn fade_in_settings_window(app: &AppHandle) -> Result<(), String> {
+    let app_main = app.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    app.run_on_main_thread(move || {
+        let res = ensure_settings_window(&app_main);
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("展开主界面失败: {e}"))?;
+    rx.await.map_err(|_| "展开主界面中断".to_string())?
+}
+
 /// 禁用 Windows 11 DWM 的窗口打开/关闭缩放动画与圆角，彻底消除按 Alt+A 时屏幕缩放抖动一下的现象。
 #[cfg(windows)]
 fn disable_dwm_transitions(win: &WebviewWindow) {
@@ -317,6 +521,24 @@ pub fn cancel_active_menu_mode(app: &AppHandle) {
 
 #[cfg(not(windows))]
 pub fn cancel_active_menu_mode(_app: &AppHandle) {}
+
+/// 可靠隐藏窗口：先调用 Tauri `win.hide()` 同步内部状态，再强制 Win32 `ShowWindow(SW_HIDE)`。
+/// 彻底避免窗口此前经由原生 Win32 `ShowWindow` 展示时，tao 内部仍认为 `is_visible == false` 导致 `win.hide()` 变成空操作的问题。
+#[cfg(windows)]
+pub(crate) fn hide_window_safely(win: &WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    let _ = win.hide();
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            let _ = ShowWindow(hwnd.0, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hide_window_safely(win: &WebviewWindow) {
+    let _ = win.hide();
+}
 
 /// 以不抢焦点方式置顶显示副屏选区窗口（避免 `tao` 的 `win.show()` 误把焦点抢到非光标屏）。
 #[cfg(windows)]
@@ -577,6 +799,16 @@ pub fn reveal_settings_window(app: &AppHandle) {
     state.settings_ready.store(true, Ordering::SeqCst);
     close_dock_window(app);
 
+    // 主界面就绪后异步预热隐藏态迷你栏 WebView2，首次切换至迷你栏时可实现零建窗延迟秒开
+    let app_prewarm = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let app_main = app_prewarm.clone();
+        let _ = app_prewarm.run_on_main_thread(move || {
+            let _ = prewarm_dock_window(&app_main);
+        });
+    });
+
     // 若启动时存在全局快捷键冲突，在主界面就绪后弹出可见提示，避免用户无感知
     let pending_warn = state
         .startup_hotkey_warning
@@ -649,6 +881,7 @@ pub fn ensure_settings_window(app: &AppHandle) -> Result<(), String> {
     }
 
     enable_win11_round_corners(&win);
+    disable_dwm_open_close_animation(&win);
     apply_dwm_theme(&win, is_light);
     disable_alt_menu_loop(app, &win);
 
@@ -741,15 +974,7 @@ pub fn ensure_settings_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 打开极简悬浮迷你工具栏（Mini-Dock），作为软件的第二种紧凑展示形态，方便鼠标一键点选 4 大功能。
-pub fn open_dock_window(app: &AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window(DOCK_LABEL) {
-        let _ = win.show();
-        request_dock_expand();
-        focus_window_safely(&win);
-        return Ok(());
-    }
-
+fn create_dock_webview(app: &AppHandle) -> Result<WebviewWindow, String> {
     let dock_w = DOCK_H_WIDTH;
     let dock_h = DOCK_H_HEIGHT;
     let is_light = app
@@ -785,6 +1010,47 @@ pub fn open_dock_window(app: &AppHandle) -> Result<(), String> {
 
     disable_dwm_transitions(&win);
     disable_alt_menu_loop(app, &win);
+    Ok(win)
+}
+
+/// 后台静默预热隐藏态迷你工具栏窗口（不显示、不启动轮询），切换迷你栏时零建窗延迟。
+pub fn prewarm_dock_window(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window(DOCK_LABEL).is_some() {
+        return Ok(());
+    }
+    let _ = create_dock_webview(app)?;
+    Ok(())
+}
+
+/// 打开极简悬浮迷你工具栏（Mini-Dock）：优先复用后台保活的 WebView2 实现毫秒级丝滑出场。
+pub fn open_dock_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(DOCK_LABEL) {
+        if win.is_visible().unwrap_or(false) {
+            let _ = app.emit("dock:appear", "in");
+            request_dock_expand();
+            focus_window_safely(&win);
+            return Ok(());
+        }
+        // 复用已预热/隐藏的窗口：确保恢复标准横向尺寸并定位在主屏顶部居中
+        if let Ok(Some(monitor)) = app.primary_monitor() {
+            let scale = monitor.scale_factor().max(1.0);
+            let phys_w = (DOCK_H_WIDTH * scale).round() as u32;
+            let phys_h = (DOCK_H_HEIGHT * scale).round() as u32;
+            let mon_pos = monitor.position();
+            let mon_size = monitor.size();
+            let x = mon_pos.x + ((mon_size.width as i32 - phys_w as i32) / 2).max(20);
+            let y = mon_pos.y + (22.0 * scale).round() as i32;
+            let _ = win.set_size(Size::Physical(PhysicalSize::new(phys_w, phys_h)));
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+        }
+        let _ = app.emit("dock:appear", "in");
+        start_dock_controller(app, &win);
+        show_window_no_activate(&win);
+        return Ok(());
+    }
+
+    let win = create_dock_webview(app)?;
+    let _ = app.emit("dock:appear", "in");
     start_dock_controller(app, &win);
     show_window_no_activate(&win);
     Ok(())
@@ -793,14 +1059,14 @@ pub fn open_dock_window(app: &AppHandle) -> Result<(), String> {
 pub fn close_dock_window(app: &AppHandle) {
     stop_dock_controller();
     if let Some(win) = app.get_webview_window(DOCK_LABEL) {
-        let _ = win.close();
+        hide_window_safely(&win);
     }
 }
 
 pub fn close_settings_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
-        // 使用 destroy() 绕过 CloseRequested，避免切换至迷你栏时误触发“关闭主窗口即退出”
-        let _ = win.destroy();
+        // 隐藏保活而非销毁 WebView2，切换回桌面主界面时零卡顿秒开
+        hide_window_safely(&win);
     }
 }
 
@@ -1120,7 +1386,7 @@ pub fn open_ocr_result_window(
 
 pub fn close_ocr_result_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(OCR_RESULT_LABEL) {
-        let _ = win.close();
+        hide_window_safely(&win);
     }
 }
 
@@ -1221,7 +1487,7 @@ pub fn litekit_window_focused(app: AppHandle) -> bool {
 
 pub fn close_dict_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(DICT_LABEL) {
-        let _ = win.close();
+        hide_window_safely(&win);
     }
 }
 
@@ -1444,7 +1710,7 @@ fn open_or_update_toast_window(app: &AppHandle, payload: &ToastPayload) -> Resul
 
 pub fn close_toast_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(TOAST_LABEL) {
-        let _ = win.close();
+        hide_window_safely(&win);
     }
 }
 

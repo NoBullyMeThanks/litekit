@@ -58,7 +58,10 @@ pub fn open(path: &Path) -> Result<Connection, String> {
 fn prepare(connection: &Connection) -> Result<(), String> {
     connection.busy_timeout(Duration::from_secs(3)).map_err(storage_error)?;
     connection.execute_batch(
-        "PRAGMA foreign_keys = ON;
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA foreign_keys = ON;
          CREATE TABLE IF NOT EXISTS notes (
            id INTEGER PRIMARY KEY AUTOINCREMENT,
            document TEXT NOT NULL,

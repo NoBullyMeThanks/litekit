@@ -7,7 +7,10 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+#[cfg(not(windows))]
 use crate::core::capture::capture_region_rgba;
+#[cfg(windows)]
+use crate::core::capture::RegionCapturer;
 use crate::core::local::manager::resolve_models_root;
 use crate::core::local::ocr::PpOcrV4Engine;
 use crate::core::local::online_translator::UnifiedTranslator;
@@ -47,28 +50,32 @@ impl Drop for OcrTrackerHandle {
     }
 }
 
-/// 将局部 RGBA 图像降采样为 96×32 灰度指纹，用于极低开销的画面变化检测。
-fn downsample_luma(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
-    const GW: usize = 96;
-    const GH: usize = 32;
-    let mut out = vec![0u8; GW * GH];
+const LUMA_GW: usize = 96;
+const LUMA_GH: usize = 32;
+const LUMA_LEN: usize = LUMA_GW * LUMA_GH;
+
+/// 直接从原生 BGRA/RGBA 缓冲区降采样 96×32 灰度指纹到栈数组（静止帧免 BGRA→RGBA 转换与堆分配）。
+fn downsample_luma_into(pixels: &[u8], width: u32, height: u32, is_bgra: bool, out: &mut [u8; LUMA_LEN]) {
     let w = width as usize;
     let h = height as usize;
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return out;
+    if w == 0 || h == 0 || pixels.len() < w * h * 4 {
+        out.fill(0);
+        return;
     }
-    for gy in 0..GH {
-        let sy = (gy * h) / GH;
-        for gx in 0..GW {
-            let sx = (gx * w) / GW;
-            let base = (sy * w + sx) * 4;
-            let r = rgba[base] as u32;
-            let g = rgba[base + 1] as u32;
-            let b = rgba[base + 2] as u32;
-            out[gy * GW + gx] = ((r * 77 + g * 150 + b * 29) >> 8) as u8;
+    let (r_off, b_off) = if is_bgra { (2, 0) } else { (0, 2) };
+    for gy in 0..LUMA_GH {
+        let sy = (gy * h) / LUMA_GH;
+        let row_base = sy * w;
+        let out_row = gy * LUMA_GW;
+        for gx in 0..LUMA_GW {
+            let sx = (gx * w) / LUMA_GW;
+            let base = (row_base + sx) * 4;
+            let r = pixels[base + r_off] as u32;
+            let g = pixels[base + 1] as u32;
+            let b = pixels[base + b_off] as u32;
+            out[out_row + gx] = ((r * 77 + g * 150 + b * 29) >> 8) as u8;
         }
     }
-    out
 }
 
 fn frame_diff_ratio(prev: &[u8], cur: &[u8]) -> f32 {
@@ -137,10 +144,15 @@ pub async fn start_ocr_tracker(
     let next_id = Arc::new(AtomicU64::new(100_000));
 
     tokio::spawn(async move {
-        let mut prev_luma: Option<Vec<u8>> = None;
+        let mut prev_luma: Option<[u8; LUMA_LEN]> = None;
         let mut last_emitted_src = String::new();
         let mut ticker = tokio::time::interval(Duration::from_millis(POLL_INTERVAL_MS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        #[cfg(windows)]
+        let capturer_slot = Arc::new(std::sync::Mutex::new(
+            RegionCapturer::new(region.phys_w, region.phys_h, region.phys_w, region.phys_h, false)
+                .ok(),
+        ));
 
         info!(
             "已启动选区硬字幕 OCR 追踪: pos=({},{}) size={}x{}",
@@ -155,26 +167,67 @@ pub async fn start_ocr_tracker(
                 _ = ticker.tick() => {}
             }
 
-            let rgba = match tokio::task::spawn_blocking(move || {
-                capture_region_rgba(region.phys_x, region.phys_y, region.phys_w, region.phys_h)
+            let prev_copy = prev_luma;
+            #[cfg(windows)]
+            let cap_arc = capturer_slot.clone();
+            let capture_res = tokio::task::spawn_blocking(move || -> Result<Option<([u8; LUMA_LEN], Vec<u8>)>, String> {
+                #[cfg(windows)]
+                {
+                    let mut guard = cap_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.is_none() {
+                        *guard = Some(RegionCapturer::new(
+                            region.phys_w,
+                            region.phys_h,
+                            region.phys_w,
+                            region.phys_h,
+                            false,
+                        )?);
+                    }
+                    let cap = guard.as_mut().unwrap();
+                    let bgra = cap.capture_bgra_slice(region.phys_x, region.phys_y, false)?;
+                    let mut luma = [0u8; LUMA_LEN];
+                    downsample_luma_into(bgra, region.phys_w, region.phys_h, true, &mut luma);
+                    if let Some(ref prev) = prev_copy {
+                        if frame_diff_ratio(prev, &luma) < FRAME_DIFF_RATIO_THRESHOLD {
+                            return Ok(None);
+                        }
+                    }
+                    let mut rgba = vec![0u8; bgra.len()];
+                    for (src, dst) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+                        dst[0] = src[2];
+                        dst[1] = src[1];
+                        dst[2] = src[0];
+                        dst[3] = 255;
+                    }
+                    Ok(Some((luma, rgba)))
+                }
+                #[cfg(not(windows))]
+                {
+                    let rgba = capture_region_rgba(region.phys_x, region.phys_y, region.phys_w, region.phys_h)?;
+                    let mut luma = [0u8; LUMA_LEN];
+                    downsample_luma_into(&rgba, region.phys_w, region.phys_h, false, &mut luma);
+                    if let Some(ref prev) = prev_copy {
+                        if frame_diff_ratio(prev, &luma) < FRAME_DIFF_RATIO_THRESHOLD {
+                            return Ok(None);
+                        }
+                    }
+                    Ok(Some((luma, rgba)))
+                }
             })
-            .await
-            {
-                Ok(Ok(buf)) => buf,
+            .await;
+
+            let rgba = match capture_res {
+                Ok(Ok(Some((luma, buf)))) => {
+                    prev_luma = Some(luma);
+                    buf
+                }
+                Ok(Ok(None)) => continue,
                 Ok(Err(e)) => {
                     warn!("硬字幕选区抓屏失败: {e}");
                     continue;
                 }
                 Err(_) => continue,
             };
-
-            let luma = downsample_luma(&rgba, region.phys_w, region.phys_h);
-            if let Some(ref prev) = prev_luma {
-                if frame_diff_ratio(prev, &luma) < FRAME_DIFF_RATIO_THRESHOLD {
-                    continue;
-                }
-            }
-            prev_luma = Some(luma);
 
             let t_cycle = Instant::now();
             let ocr_clone = ocr_engine.clone();

@@ -11,8 +11,8 @@ use crate::core::dock::{get_dock_state_snapshot, DockStatePayload};
 use crate::core::local::manager::resolve_models_root;
 use crate::core::window::{
     close_all_selector_windows, close_dock_window, close_recorder_bar_window,
-    close_settings_window, ensure_settings_window, open_dock_window, open_recorder_bar_window,
-    show_toast_popup,
+    fade_in_settings_window, fade_out_and_hide_settings, open_dock_window,
+    open_recorder_bar_window, show_toast_popup,
 };
 use crate::modules::recorder::pipeline::{
     start_recording, RecorderStatusEvent, RecordingConfig, RecordingFormat,
@@ -273,10 +273,12 @@ pub async fn pick_directory(
 
 #[tauri::command]
 pub async fn open_dock_mode(app: AppHandle) -> Result<(), String> {
+    // 1. 先以 95ms Win32 GPU 分层 Alpha 丝滑淡出主界面并隐藏保活（零 WebView2 销毁卡顿）
+    fade_out_and_hide_settings(&app).await;
+    // 2. 立即在主线程毫秒级唤出预热好的迷你栏并触发 GPU 出场动效
     let app_main = app.clone();
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
     app.run_on_main_thread(move || {
-        close_settings_window(&app_main);
         let res = open_dock_window(&app_main);
         let _ = tx.send(res);
     })
@@ -287,20 +289,31 @@ pub async fn open_dock_mode(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn open_main_from_dock(app: AppHandle) -> Result<(), String> {
-    let app_main = app.clone();
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
-    app.run_on_main_thread(move || {
-        let res = ensure_settings_window(&app_main);
-        let _ = tx.send(res);
-    })
-    .map_err(|e| format!("展开主界面失败: {e}"))?;
-    rx.await
-        .map_err(|_| "展开主界面中断".to_string())?
+    // 1. 迷你栏先播 75ms 轻盈退场动效后在主线程可靠隐藏保活
+    let _ = app.emit("dock:appear", "out");
+    tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+    let app_hide = app.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let _ = app.run_on_main_thread(move || {
+        close_dock_window(&app_hide);
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+    // 2. 丝滑淡入已保活的桌面主界面
+    fade_in_settings_window(&app).await
 }
 
 #[tauri::command]
 pub async fn close_dock_mode(app: AppHandle) -> Result<(), String> {
-    close_dock_window(&app);
+    let _ = app.emit("dock:appear", "out");
+    tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+    let app_hide = app.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let _ = app.run_on_main_thread(move || {
+        close_dock_window(&app_hide);
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
     Ok(())
 }
 

@@ -83,6 +83,10 @@ impl GifFileEncoder {
         })
     }
 
+    pub fn out_size(&self) -> (u32, u32) {
+        (self.out_w as u32, self.out_h as u32)
+    }
+
     /// 写入一帧顶向下 RGBA8 图像（自动缩放并与上一帧比对去重合并延时）。
     pub fn push_rgba_frame(&mut self, rgba: &[u8], src_w: u32, src_h: u32) -> Result<(), String> {
         let frame_rgba = if src_w == self.out_w as u32 && src_h == self.out_h as u32 {

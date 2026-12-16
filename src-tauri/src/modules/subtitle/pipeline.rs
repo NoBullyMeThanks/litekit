@@ -241,6 +241,8 @@ pub async fn start_local_pipeline(
                 }
             };
 
+        let mut samples_f32: Vec<f32> = Vec::with_capacity(2048);
+
         loop {
             tokio::select! {
                 _ = vad_cancel.cancelled() => {
@@ -307,7 +309,8 @@ pub async fn start_local_pipeline(
                     let Some(pcm) = maybe_pcm else { break };
                     last_audio_at = Instant::now();
 
-                    let mut samples_f32: Vec<f32> = pcm.iter().map(|&s| s as f32 / 32768.0).collect();
+                    samples_f32.clear();
+                    samples_f32.extend(pcm.iter().map(|&s| s as f32 * (1.0 / 32768.0)));
                     let raw_rms = compute_rms_f32(&samples_f32);
                     agc.process_in_place(&mut samples_f32, raw_rms);
                     let norm_rms = compute_rms_f32(&samples_f32);

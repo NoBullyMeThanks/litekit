@@ -3,28 +3,36 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewWindow};
+#[cfg(not(windows))]
+use tauri::{PhysicalPosition, PhysicalSize, Position, Size};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tokio::sync::Notify;
 
 use crate::core::capture::get_cursor_pos;
 use crate::core::window::DOCK_LABEL;
 
-pub const DOCK_H_WIDTH: f64 = 478.0;
-pub const DOCK_H_HEIGHT: f64 = 42.0;
-pub const DOCK_V_WIDTH: f64 = 56.0;
-pub const DOCK_V_HEIGHT: f64 = 360.0;
+pub const DOCK_H_WIDTH: f64 = 350.0;
+pub const DOCK_H_HEIGHT: f64 = 46.0;
+pub const DOCK_V_WIDTH: f64 = 46.0;
+pub const DOCK_V_HEIGHT: f64 = 350.0;
 
 const SNAP_WINDOW_MARGIN_LOGICAL: f64 = 18.0;
 const SNAP_CURSOR_MARGIN_LOGICAL: f64 = 12.0;
 const PEEK_LOGICAL: f64 = 7.0;
-const TRIGGER_BAND_LOGICAL: f64 = 10.0;
+/// 缩进边缘后可见椭圆触控条的逻辑长度（与前端 DockApp.tsx 中 w-20=80px / h-16=64px 严格对齐）
+const PILL_H_LENGTH_LOGICAL: f64 = 80.0;
+const PILL_V_LENGTH_LOGICAL: f64 = 64.0;
+const PILL_HIT_SLOP_LOGICAL: f64 = 2.0;
+const TRIGGER_BAND_LOGICAL: f64 = 7.0;
 const KEEP_OPEN_MARGIN_LOGICAL: f64 = 14.0;
 
-const POLL_INTERVAL_MS: u64 = 25;
-const EXPAND_HOVER_DELAY_MS: u64 = 45;
+const POLL_INTERVAL_MS: u64 = 20;
+const DRAG_POLL_INTERVAL_MS: u64 = 16;
+const EXPAND_HOVER_DELAY_MS: u64 = 40;
 const RETRACT_LEAVE_DELAY_MS: u64 = 320;
-const ANIM_DURATION_MS: u64 = 155;
-const ANIM_STEPS: usize = 12;
+const ANIM_DURATION_MS: u64 = 150;
+const SNAP_SLIDE_DURATION_MS: u64 = 135;
+const MORPH_OUT_MS: u64 = 68;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -213,6 +221,35 @@ fn set_window_pos_topmost(win: &WebviewWindow, x: i32, y: i32) {
 #[cfg(not(windows))]
 fn set_window_pos_topmost(win: &WebviewWindow, x: i32, y: i32) {
     let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+}
+
+#[cfg(windows)]
+fn set_window_rect_topmost(win: &WebviewWindow, rect: PhysRect) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE,
+    };
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd.0,
+                HWND_TOPMOST,
+                rect.left,
+                rect.top,
+                rect.width().max(1),
+                rect.height().max(1),
+                SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_window_rect_topmost(win: &WebviewWindow, rect: PhysRect) {
+    let _ = win.set_position(Position::Physical(PhysicalPosition::new(rect.left, rect.top)));
+    let _ = win.set_size(Size::Physical(PhysicalSize::new(
+        rect.width().max(1) as u32,
+        rect.height().max(1) as u32,
+    )));
 }
 
 #[cfg(windows)]
@@ -601,6 +638,31 @@ fn collect_monitors(app: &AppHandle) -> Vec<MonitorRect> {
         .collect()
 }
 
+#[cfg(windows)]
+fn read_window_phys_rect(win: &WebviewWindow) -> Option<PhysRect> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let hwnd = win.hwnd().ok()?;
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = unsafe { GetWindowRect(hwnd.0, &mut r) };
+    if ok != 0 {
+        Some(PhysRect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        })
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
 fn read_window_phys_rect(win: &WebviewWindow) -> Option<PhysRect> {
     let pos = win.outer_position().ok()?;
     let size = win.outer_size().ok()?;
@@ -612,32 +674,52 @@ fn read_window_phys_rect(win: &WebviewWindow) -> Option<PhysRect> {
     ))
 }
 
-fn apply_window_rect_on_main(app: &AppHandle, rect: PhysRect, resize: bool) {
-    let app_main = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let Some(win) = app_main.get_webview_window(DOCK_LABEL) else {
-            return;
-        };
-        if resize {
-            let pos = Position::Physical(PhysicalPosition::new(rect.left, rect.top));
-            let size = Size::Physical(PhysicalSize::new(
-                rect.width().max(1) as u32,
-                rect.height().max(1) as u32,
-            ));
-            let _ = win.set_position(pos);
-            let _ = win.set_size(size);
-            let _ = win.set_position(pos);
-            let _ = win.set_size(size);
-            set_window_pos_topmost(&win, rect.left, rect.top);
-        } else {
-            set_window_pos_topmost(&win, rect.left, rect.top);
-        }
-    });
-}
-
 fn emit_dock_state(app: &AppHandle, edge: DockEdge, hidden: bool) {
     let payload = DockStatePayload { edge, hidden };
     let _ = app.emit("dock:state", payload);
+}
+
+fn emit_dock_preview(app: &AppHandle, edge: DockEdge) {
+    let _ = app.emit("dock:preview", edge);
+}
+
+fn emit_dock_morph(app: &AppHandle, phase: &str) {
+    let _ = app.emit("dock:morph", phase);
+}
+
+/// 横纵形态切换（尺寸改变）：绝不在动画中反复 resize WebView2（避免 DXGI SwapChain 重建卡顿），
+/// 改为：GPU 轻盈淡缩（68ms）→ 隐身状态下原子单次 SetWindowPos 改尺寸 → 切换新方向并 GPU 弹性展开！
+async fn animate_dock_morph(
+    app: &AppHandle,
+    session_epoch: u64,
+    to: PhysRect,
+    next_edge: DockEdge,
+) -> bool {
+    let anim_id = DOCK_ANIM_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+    emit_dock_morph(app, "out");
+    tokio::time::sleep(Duration::from_millis(MORPH_OUT_MS)).await;
+
+    if DOCK_SESSION_EPOCH.load(Ordering::SeqCst) != session_epoch
+        || DOCK_ANIM_EPOCH.load(Ordering::SeqCst) != anim_id
+        || DOCK_DRAGGING.load(Ordering::SeqCst)
+    {
+        emit_dock_morph(app, "idle");
+        return false;
+    }
+
+    let app_main = app.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_main.get_webview_window(DOCK_LABEL) {
+            set_window_rect_topmost(&win, to);
+        }
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+
+    emit_dock_state(app, next_edge, false);
+    emit_dock_morph(app, "in");
+    true
 }
 
 fn cursor_in_trigger_zone(
@@ -647,30 +729,34 @@ fn cursor_in_trigger_zone(
     mon: &MonitorRect,
     expanded: &PhysRect,
 ) -> bool {
-    let band = (TRIGGER_BAND_LOGICAL * mon.scale.max(1.0)).round().max(8.0) as i32;
-    let span_pad = (6.0 * mon.scale.max(1.0)).round() as i32;
+    let scale = mon.scale.max(1.0);
+    let band = (TRIGGER_BAND_LOGICAL * scale).round().max(5.0) as i32;
+    let half_h = ((PILL_H_LENGTH_LOGICAL * 0.5 + PILL_HIT_SLOP_LOGICAL) * scale).round() as i32;
+    let half_v = ((PILL_V_LENGTH_LOGICAL * 0.5 + PILL_HIT_SLOP_LOGICAL) * scale).round() as i32;
+    let center_x = (expanded.left + expanded.right) / 2;
+    let center_y = (expanded.top + expanded.bottom) / 2;
     match edge {
         DockEdge::Top => {
-            cx >= expanded.left - span_pad
-                && cx <= expanded.right + span_pad
+            cx >= center_x - half_h
+                && cx <= center_x + half_h
                 && cy >= mon.top
                 && cy <= mon.top + band
         }
         DockEdge::Bottom => {
-            cx >= expanded.left - span_pad
-                && cx <= expanded.right + span_pad
+            cx >= center_x - half_h
+                && cx <= center_x + half_h
                 && cy >= mon.bottom - band
                 && cy <= mon.bottom
         }
         DockEdge::Left => {
-            cy >= expanded.top - span_pad
-                && cy <= expanded.bottom + span_pad
+            cy >= center_y - half_v
+                && cy <= center_y + half_v
                 && cx >= mon.left
                 && cx <= mon.left + band
         }
         DockEdge::Right => {
-            cy >= expanded.top - span_pad
-                && cy <= expanded.bottom + span_pad
+            cy >= center_y - half_v
+                && cy <= center_y + half_v
                 && cx >= mon.right - band
                 && cx <= mon.right
         }
@@ -678,17 +764,25 @@ fn cursor_in_trigger_zone(
     }
 }
 
-async fn animate_dock_slide(
+/// 基于真实耗时的高帧率纯位移滑动动画（SWP_NOSIZE，零 WebView2 重绘开销，适配 60~144Hz 屏幕）。
+async fn animate_dock_slide_with_duration(
     app: &AppHandle,
     session_epoch: u64,
     from: PhysRect,
     to: PhysRect,
+    duration_ms: u64,
     abort_on_cursor_in: Option<(PhysRect, i32)>,
 ) -> bool {
+    if from.left == to.left && from.top == to.top {
+        return true;
+    }
     let anim_id = DOCK_ANIM_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
-    let step_ms = (ANIM_DURATION_MS / ANIM_STEPS as u64).max(10);
+    let duration = Duration::from_millis(duration_ms.max(16));
+    let started = Instant::now();
+    let mut last_x = from.left;
+    let mut last_y = from.top;
 
-    for step in 1..=ANIM_STEPS {
+    loop {
         if DOCK_SESSION_EPOCH.load(Ordering::SeqCst) != session_epoch
             || DOCK_ANIM_EPOCH.load(Ordering::SeqCst) != anim_id
             || DOCK_DRAGGING.load(Ordering::SeqCst)
@@ -702,19 +796,26 @@ async fn animate_dock_slide(
                 }
             }
         }
-        let t = step as f64 / ANIM_STEPS as f64;
+        let t = (started.elapsed().as_secs_f64() / duration.as_secs_f64()).min(1.0);
         // cubic ease-out
         let eased = 1.0 - (1.0 - t).powi(3);
         let x = (from.left as f64 + (to.left - from.left) as f64 * eased).round() as i32;
         let y = (from.top as f64 + (to.top - from.top) as f64 * eased).round() as i32;
 
-        let app_main = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_main.get_webview_window(DOCK_LABEL) {
-                set_window_pos_topmost(&win, x, y);
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(step_ms)).await;
+        if x != last_x || y != last_y {
+            last_x = x;
+            last_y = y;
+            let app_main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(win) = app_main.get_webview_window(DOCK_LABEL) {
+                    set_window_pos_topmost(&win, x, y);
+                }
+            });
+        }
+        if t >= 1.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(6)).await;
     }
 
     DOCK_SESSION_EPOCH.load(Ordering::SeqCst) == session_epoch
@@ -722,14 +823,35 @@ async fn animate_dock_slide(
         && !DOCK_DRAGGING.load(Ordering::SeqCst)
 }
 
-fn handle_snap_evaluation(app: &AppHandle) {
+async fn animate_dock_slide(
+    app: &AppHandle,
+    session_epoch: u64,
+    from: PhysRect,
+    to: PhysRect,
+    abort_on_cursor_in: Option<(PhysRect, i32)>,
+) -> bool {
+    animate_dock_slide_with_duration(app, session_epoch, from, to, ANIM_DURATION_MS, abort_on_cursor_in).await
+}
+
+async fn handle_snap_evaluation(
+    app: &AppHandle,
+    session_epoch: u64,
+    cached_monitors: Option<&[MonitorRect]>,
+) {
     let Some(win) = app.get_webview_window(DOCK_LABEL) else {
         return;
     };
     let Some(win_rect) = read_window_phys_rect(&win) else {
         return;
     };
-    let monitors = collect_monitors(app);
+    let owned_monitors;
+    let monitors: &[MonitorRect] = match cached_monitors {
+        Some(m) => m,
+        None => {
+            owned_monitors = collect_monitors(app);
+            &owned_monitors
+        }
+    };
     let cursor = get_cursor_pos();
 
     let prev_edge = {
@@ -737,7 +859,7 @@ fn handle_snap_evaluation(app: &AppHandle) {
         guard.edge
     };
 
-    match evaluate_dock_snap(&monitors, win_rect, cursor, prev_edge) {
+    match evaluate_dock_snap(monitors, win_rect, cursor, prev_edge) {
         DockSnapDecision::Docked {
             edge,
             monitor,
@@ -754,8 +876,21 @@ fn handle_snap_evaluation(app: &AppHandle) {
                 guard.expanded_rect = Some(expanded_rect);
                 guard.retracted_rect = Some(retracted_rect);
             }
-            emit_dock_state(app, edge, false);
-            apply_window_rect_on_main(app, expanded_rect, need_resize);
+            if need_resize {
+                let _ = animate_dock_morph(app, session_epoch, expanded_rect, edge).await;
+            } else {
+                emit_dock_state(app, edge, false);
+                let _ = animate_dock_slide_with_duration(
+                    app,
+                    session_epoch,
+                    win_rect,
+                    expanded_rect,
+                    SNAP_SLIDE_DURATION_MS,
+                    None,
+                )
+                .await;
+                emit_dock_morph(app, "snap");
+            }
         }
         DockSnapDecision::Floating { resize_rect } => {
             {
@@ -766,9 +901,10 @@ fn handle_snap_evaluation(app: &AppHandle) {
                 guard.expanded_rect = None;
                 guard.retracted_rect = None;
             }
-            emit_dock_state(app, DockEdge::None, false);
             if let Some(rect) = resize_rect {
-                apply_window_rect_on_main(app, rect, true);
+                let _ = animate_dock_morph(app, session_epoch, rect, DockEdge::None).await;
+            } else {
+                emit_dock_state(app, DockEdge::None, false);
             }
         }
     }
@@ -792,11 +928,14 @@ pub fn start_dock_controller(app: &AppHandle, win: &WebviewWindow) {
     }
 
     emit_dock_state(app, DockEdge::None, false);
+    emit_dock_preview(app, DockEdge::None);
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut hover_since: Option<Instant> = None;
         let mut leave_since: Option<Instant> = None;
+        let mut last_preview_edge = DockEdge::None;
+        let mut cached_drag_monitors: Option<Vec<MonitorRect>> = None;
 
         loop {
             if DOCK_SESSION_EPOCH.load(Ordering::SeqCst) != epoch {
@@ -809,17 +948,46 @@ pub fn start_dock_controller(app: &AppHandle, win: &WebviewWindow) {
             if DOCK_SNAP_PENDING.swap(false, Ordering::SeqCst) {
                 hover_since = None;
                 leave_since = None;
-                handle_snap_evaluation(&app_handle);
+                if last_preview_edge != DockEdge::None {
+                    last_preview_edge = DockEdge::None;
+                    emit_dock_preview(&app_handle, DockEdge::None);
+                }
+                let cached = cached_drag_monitors.take();
+                handle_snap_evaluation(&app_handle, epoch, cached.as_deref()).await;
             }
 
             if DOCK_DRAGGING.load(Ordering::SeqCst) {
                 hover_since = None;
                 leave_since = None;
+                let monitors = cached_drag_monitors.get_or_insert_with(|| collect_monitors(&app_handle));
+                if let Some(win) = app_handle.get_webview_window(DOCK_LABEL) {
+                    if let Some(win_rect) = read_window_phys_rect(&win) {
+                        let cursor = get_cursor_pos();
+                        let prev_edge = {
+                            let guard = runtime_state().lock().unwrap_or_else(|e| e.into_inner());
+                            guard.edge
+                        };
+                        let preview_edge = match evaluate_dock_snap(monitors, win_rect, cursor, prev_edge) {
+                            DockSnapDecision::Docked { edge, .. } => edge,
+                            DockSnapDecision::Floating { .. } => DockEdge::None,
+                        };
+                        if preview_edge != last_preview_edge {
+                            last_preview_edge = preview_edge;
+                            emit_dock_preview(&app_handle, preview_edge);
+                        }
+                    }
+                }
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(DRAG_POLL_INTERVAL_MS)) => {}
                     _ = wake_notify().notified() => {}
                 }
                 continue;
+            } else {
+                cached_drag_monitors = None;
+                if last_preview_edge != DockEdge::None {
+                    last_preview_edge = DockEdge::None;
+                    emit_dock_preview(&app_handle, DockEdge::None);
+                }
             }
 
             let snapshot = {
@@ -954,11 +1122,15 @@ mod tests {
     #[test]
     fn single_monitor_all_four_edges_dock_with_correct_orientation() {
         let monitors = vec![mon(0, 0, 1920, 1080)];
+        let hw = DOCK_H_WIDTH as i32;
+        let hh = DOCK_H_HEIGHT as i32;
+        let vw = DOCK_V_WIDTH as i32;
+        let vh = DOCK_V_HEIGHT as i32;
 
         // Top -> Horizontal
         let top_res = evaluate_dock_snap(
             &monitors,
-            PhysRect::new(700, 4, 424, 42),
+            PhysRect::new(700, 4, hw, hh),
             Some((850, 12)),
             DockEdge::None,
         );
@@ -968,13 +1140,13 @@ mod tests {
                 edge: DockEdge::Top,
                 expanded_rect,
                 ..
-            } if expanded_rect.width() == 424 && expanded_rect.height() == 42 && expanded_rect.top == 0
+            } if expanded_rect.width() == hw && expanded_rect.height() == hh && expanded_rect.top == 0
         ));
 
         // Bottom -> Horizontal
         let bottom_res = evaluate_dock_snap(
             &monitors,
-            PhysRect::new(700, 1034, 424, 42),
+            PhysRect::new(700, 1034, hw, hh),
             Some((850, 1072)),
             DockEdge::None,
         );
@@ -984,13 +1156,13 @@ mod tests {
                 edge: DockEdge::Bottom,
                 expanded_rect,
                 ..
-            } if expanded_rect.width() == 424 && expanded_rect.height() == 42 && expanded_rect.bottom == 1080
+            } if expanded_rect.width() == hw && expanded_rect.height() == hh && expanded_rect.bottom == 1080
         ));
 
         // Left -> Vertical
         let left_res = evaluate_dock_snap(
             &monitors,
-            PhysRect::new(5, 400, 424, 42),
+            PhysRect::new(5, 400, hw, hh),
             Some((10, 420)),
             DockEdge::None,
         );
@@ -1000,13 +1172,13 @@ mod tests {
                 edge: DockEdge::Left,
                 expanded_rect,
                 ..
-            } if expanded_rect.width() == 56 && expanded_rect.height() == 324 && expanded_rect.left == 0
+            } if expanded_rect.width() == vw && expanded_rect.height() == vh && expanded_rect.left == 0
         ));
 
         // Right -> Vertical
         let right_res = evaluate_dock_snap(
             &monitors,
-            PhysRect::new(1490, 400, 424, 42),
+            PhysRect::new(1920 - hw - 6, 400, hw, hh),
             Some((1914, 420)),
             DockEdge::None,
         );
@@ -1016,7 +1188,7 @@ mod tests {
                 edge: DockEdge::Right,
                 expanded_rect,
                 ..
-            } if expanded_rect.width() == 56 && expanded_rect.height() == 324 && expanded_rect.right == 1920
+            } if expanded_rect.width() == vw && expanded_rect.height() == vh && expanded_rect.right == 1920
         ));
     }
 
@@ -1126,9 +1298,13 @@ mod tests {
     #[test]
     fn dragging_vertical_dock_away_restores_horizontal() {
         let monitors = vec![mon(0, 0, 1920, 1080)];
+        let hw = DOCK_H_WIDTH as i32;
+        let hh = DOCK_H_HEIGHT as i32;
+        let vw = DOCK_V_WIDTH as i32;
+        let vh = DOCK_V_HEIGHT as i32;
         let res = evaluate_dock_snap(
             &monitors,
-            PhysRect::new(260, 300, 56, 324),
+            PhysRect::new(260, 300, vw, vh),
             Some((288, 420)),
             DockEdge::Left,
         );
@@ -1136,8 +1312,29 @@ mod tests {
             res,
             DockSnapDecision::Floating {
                 resize_rect: Some(r)
-            } if r.width() == 424 && r.height() == 42
+            } if r.width() == hw && r.height() == hh
         ));
+    }
+
+    #[test]
+    fn trigger_zone_matches_visible_edge_pill_not_full_dock_span() {
+        let m = mon(0, 0, 1920, 1080);
+
+        // Top edge: expanded dock spans x=800..1120 (center=960), visible pill is 80px centered (920..1000)
+        let top_expanded = PhysRect::new(800, 0, 320, 40);
+        assert!(cursor_in_trigger_zone(960, 3, DockEdge::Top, &m, &top_expanded));
+        assert!(cursor_in_trigger_zone(920, 7, DockEdge::Top, &m, &top_expanded));
+        assert!(!cursor_in_trigger_zone(850, 3, DockEdge::Top, &m, &top_expanded));
+        assert!(!cursor_in_trigger_zone(1070, 3, DockEdge::Top, &m, &top_expanded));
+        assert!(!cursor_in_trigger_zone(960, 10, DockEdge::Top, &m, &top_expanded));
+
+        // Right edge: expanded dock spans y=380..700 (center=540), visible pill is 64px centered (508..572)
+        let right_expanded = PhysRect::new(1880, 380, 40, 320);
+        assert!(cursor_in_trigger_zone(1917, 540, DockEdge::Right, &m, &right_expanded));
+        assert!(cursor_in_trigger_zone(1913, 508, DockEdge::Right, &m, &right_expanded));
+        assert!(!cursor_in_trigger_zone(1917, 420, DockEdge::Right, &m, &right_expanded));
+        assert!(!cursor_in_trigger_zone(1917, 660, DockEdge::Right, &m, &right_expanded));
+        assert!(!cursor_in_trigger_zone(1908, 540, DockEdge::Right, &m, &right_expanded));
     }
 
     #[test]

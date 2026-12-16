@@ -1,13 +1,22 @@
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use rusqlite::{Connection, OpenFlags};
 
 use super::types::{DictLookupResult, DictMeaning, DictSuggestion, DictWordForm};
 
-/// 本地 ECDICT 全量离线词典引擎（只读 SQLite，毫秒级查询、支持词形还原与前缀联想）。
+#[derive(Debug, Clone)]
+struct FreqIndexEntry {
+    sw: String,
+    word: String,
+    brief: String,
+    frq: i32,
+}
+
+/// 本地 ECDICT 全量离线词典引擎（只读 SQLite + 高频词内存二分索引，微秒级前缀联想）。
 pub struct EcdictEngine {
     conn: Mutex<Connection>,
+    freq_index: OnceLock<Vec<FreqIndexEntry>>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,9 +38,10 @@ impl EcdictEngine {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|e| format!("打开离线词库失败 ({}): {e}", db_path.display()))?;
-        let _ = conn.pragma_update(None, "mmap_size", 33_554_432_i64);
+        let _ = conn.pragma_update(None, "mmap_size", 67_108_864_i64);
         Ok(Self {
             conn: Mutex::new(conn),
+            freq_index: OnceLock::new(),
         })
     }
 
@@ -39,7 +49,36 @@ impl EcdictEngine {
     pub fn from_connection(conn: Connection) -> Self {
         Self {
             conn: Mutex::new(conn),
+            freq_index: OnceLock::new(),
         }
+    }
+
+    fn load_freq_index(&self, conn: &Connection) -> &[FreqIndexEntry] {
+        self.freq_index.get_or_init(|| {
+            let mut entries = Vec::with_capacity(32_000);
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT sw, word, translation, frq FROM stardict WHERE frq > 0 ORDER BY sw ASC",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    let sw: String = r.get(0)?;
+                    let word: String = r.get(1)?;
+                    let trans: Option<String> = r.get(2)?;
+                    let frq: i32 = r.get(3)?;
+                    Ok((sw, word, trans.unwrap_or_default(), frq))
+                }) {
+                    for (sw, word, trans, frq) in rows.flatten() {
+                        entries.push(FreqIndexEntry {
+                            sw,
+                            word,
+                            brief: first_brief_line(&trans),
+                            frq,
+                        });
+                    }
+                }
+            }
+            entries.sort_unstable_by(|a, b| a.sw.cmp(&b.sw));
+            entries
+        })
     }
 
     /// 精确查询单词（自动支持大小写无关与词形还原）。
@@ -96,7 +135,7 @@ impl EcdictEngine {
         })
     }
 
-    /// 毫秒级前缀联想补全（优先返回高频常用词）。
+    /// 微秒级前缀联想补全（优先从高频词内存索引 O(log N) 二分检索，不足时回退 SQLite 缓存语句）。
     pub fn suggest(&self, prefix: &str, limit: usize) -> Vec<DictSuggestion> {
         let cleaned: String = prefix
             .trim()
@@ -104,15 +143,42 @@ impl EcdictEngine {
             .filter(|c| c.is_ascii_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect();
-        if cleaned.len() < 2 {
+        if cleaned.len() < 2 || limit == 0 {
             return Vec::new();
         }
         let Ok(guard) = self.conn.lock() else {
             return Vec::new();
         };
 
+        let index = self.load_freq_index(&guard);
+        if !index.is_empty() {
+            let start = index.partition_point(|e| e.sw.as_str() < cleaned.as_str());
+            let mut matched: Vec<&FreqIndexEntry> = Vec::new();
+            for entry in &index[start..] {
+                if !entry.sw.starts_with(cleaned.as_str()) {
+                    break;
+                }
+                matched.push(entry);
+            }
+            if matched.len() >= limit {
+                matched.sort_unstable_by(|a, b| {
+                    a.frq
+                        .cmp(&b.frq)
+                        .then_with(|| a.word.len().cmp(&b.word.len()))
+                });
+                return matched
+                    .into_iter()
+                    .take(limit)
+                    .map(|e| DictSuggestion {
+                        word: e.word.clone(),
+                        brief: e.brief.clone(),
+                    })
+                    .collect();
+            }
+        }
+
         let upper = format!("{cleaned}\u{FFFF}");
-        let mut stmt = match guard.prepare(
+        let mut stmt = match guard.prepare_cached(
             "SELECT word, translation FROM stardict
              WHERE sw >= ?1 AND sw < ?2
              ORDER BY (CASE WHEN frq > 0 THEN frq ELSE 999999 END) ASC, length(word) ASC
@@ -169,7 +235,8 @@ fn query_exact_row(conn: &Connection, word: &str) -> Option<RawEcdictRow> {
 }
 
 fn run_single_row(conn: &Connection, sql: &str, param: &str) -> Option<RawEcdictRow> {
-    conn.query_row(sql, [param], |r| {
+    let mut stmt = conn.prepare_cached(sql).ok()?;
+    stmt.query_row([param], |r| {
         Ok(RawEcdictRow {
             word: r.get::<_, String>(0)?,
             phonetic: r.get::<_, Option<String>>(1)?.unwrap_or_default(),

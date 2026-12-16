@@ -285,6 +285,20 @@ fn capture_monitor_screen(
             });
         }
     }
+    // 兜底：将当前整个显示器作为最底层候选区域，悬停在桌面/任务栏/空白处时自动高亮并支持单击选中全屏
+    if width >= 32 && height >= 32 {
+        let already_has_full = local_windows
+            .last()
+            .is_some_and(|w| w.x == 0 && w.y == 0 && w.w == width && w.h == height);
+        if !already_has_full {
+            local_windows.push(DetectedWindowRect {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            });
+        }
+    }
 
     // 直接保留原生 RGBA8 像素帧，省去双屏 20MB+ PNG 编码与前端解码/GPU回读耗时
     Ok(CapturedScreen {
@@ -690,6 +704,292 @@ pub fn capture_region_for_recording(
     _bottom_up: bool,
 ) -> Result<Vec<u8>, String> {
     Err("当前平台暂不支持局部录屏抓帧".into())
+}
+
+/// 持久化零拷贝 GDI 局部抓帧器（基于 `CreateDIBSection` 内存映射位图）：
+/// 整个录屏 / 硬字幕追踪会话期间只创建一次 DC 与 DIB，每帧零 GDI 句柄分配、零 `GetDIBits` 二次拷贝、零多 MB 堆分配。
+#[cfg(windows)]
+pub struct RegionCapturer {
+    src_w: i32,
+    src_h: i32,
+    dst_w: i32,
+    dst_h: i32,
+    needs_scale: bool,
+    hdc_screen: *mut core::ffi::c_void,
+    hdc_src: *mut core::ffi::c_void,
+    h_bmp_src: *mut core::ffi::c_void,
+    prev_src: *mut core::ffi::c_void,
+    hdc_dst: *mut core::ffi::c_void,
+    h_dib: *mut core::ffi::c_void,
+    prev_dst: *mut core::ffi::c_void,
+    bits_ptr: *mut u8,
+    byte_len: usize,
+}
+
+#[cfg(windows)]
+unsafe impl Send for RegionCapturer {}
+
+#[cfg(windows)]
+impl RegionCapturer {
+    pub fn new(
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+        bottom_up: bool,
+    ) -> Result<Self, String> {
+        use windows_sys::Win32::Graphics::Gdi::{
+            CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
+            GetWindowDC, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode, BITMAPINFO,
+            BITMAPINFOHEADER, DIB_RGB_COLORS, HALFTONE,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+        if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+            return Err("抓帧区域宽高无效".into());
+        }
+        let sw = src_w as i32;
+        let sh = src_h as i32;
+        let dw = dst_w as i32;
+        let dh = dst_h as i32;
+        let needs_scale = src_w != dst_w || src_h != dst_h;
+        let byte_len = (dst_w as usize) * (dst_h as usize) * 4;
+
+        unsafe {
+            let hwnd = GetDesktopWindow();
+            let hdc_screen = GetWindowDC(hwnd);
+            if hdc_screen.is_null() {
+                return Err("获取桌面 DC 失败".into());
+            }
+
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: dw,
+                biHeight: if bottom_up { dh } else { -dh },
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: 0, // BI_RGB
+                biSizeImage: byte_len as u32,
+                ..std::mem::zeroed()
+            };
+
+            let mut bits_raw: *mut core::ffi::c_void = std::ptr::null_mut();
+            let h_dib = CreateDIBSection(
+                hdc_screen,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits_raw,
+                std::ptr::null_mut(),
+                0,
+            );
+            if h_dib.is_null() || bits_raw.is_null() {
+                if !h_dib.is_null() {
+                    DeleteObject(h_dib);
+                }
+                ReleaseDC(hwnd, hdc_screen);
+                return Err("创建持久化 DIB 缓冲区失败".into());
+            }
+
+            let hdc_src = CreateCompatibleDC(hdc_screen);
+            if hdc_src.is_null() {
+                DeleteObject(h_dib);
+                ReleaseDC(hwnd, hdc_screen);
+                return Err("创建源内存 DC 失败".into());
+            }
+
+            if !needs_scale {
+                // 无缩放时直接把 DIB 选入 hdc_src，BitBlt 直写内存映射像素，彻底省去 GetDIBits 拷贝
+                let prev_src = SelectObject(hdc_src, h_dib);
+                Ok(Self {
+                    src_w: sw,
+                    src_h: sh,
+                    dst_w: dw,
+                    dst_h: dh,
+                    needs_scale: false,
+                    hdc_screen,
+                    hdc_src,
+                    h_bmp_src: std::ptr::null_mut(),
+                    prev_src,
+                    hdc_dst: std::ptr::null_mut(),
+                    h_dib,
+                    prev_dst: std::ptr::null_mut(),
+                    bits_ptr: bits_raw as *mut u8,
+                    byte_len,
+                })
+            } else {
+                let h_bmp_src = CreateCompatibleBitmap(hdc_screen, sw, sh);
+                let hdc_dst = CreateCompatibleDC(hdc_screen);
+                if h_bmp_src.is_null() || hdc_dst.is_null() {
+                    if !h_bmp_src.is_null() {
+                        DeleteObject(h_bmp_src);
+                    }
+                    if !hdc_dst.is_null() {
+                        DeleteDC(hdc_dst);
+                    }
+                    DeleteDC(hdc_src);
+                    DeleteObject(h_dib);
+                    ReleaseDC(hwnd, hdc_screen);
+                    return Err("创建缩放抓帧资源失败".into());
+                }
+                let prev_src = SelectObject(hdc_src, h_bmp_src);
+                let prev_dst = SelectObject(hdc_dst, h_dib);
+                SetStretchBltMode(hdc_dst, HALFTONE as i32);
+                SetBrushOrgEx(hdc_dst, 0, 0, std::ptr::null_mut());
+                Ok(Self {
+                    src_w: sw,
+                    src_h: sh,
+                    dst_w: dw,
+                    dst_h: dh,
+                    needs_scale: true,
+                    hdc_screen,
+                    hdc_src,
+                    h_bmp_src,
+                    prev_src,
+                    hdc_dst,
+                    h_dib,
+                    prev_dst,
+                    bits_ptr: bits_raw as *mut u8,
+                    byte_len,
+                })
+            }
+        }
+    }
+
+    /// 抓取一帧原生 BGRA32 像素并返回零拷贝切片（指向持久化 DIB 缓冲区）。
+    pub fn capture_bgra_slice(&mut self, x: i32, y: i32, show_cursor: bool) -> Result<&[u8], String> {
+        use windows_sys::Win32::Graphics::Gdi::{BitBlt, DeleteObject, GdiFlush, StretchBlt, SRCCOPY};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+        };
+
+        unsafe {
+            let ok = BitBlt(
+                self.hdc_src,
+                0,
+                0,
+                self.src_w,
+                self.src_h,
+                self.hdc_screen,
+                x,
+                y,
+                SRCCOPY,
+            );
+            if ok == 0 {
+                return Err("BitBlt 抓帧失败".into());
+            }
+
+            if show_cursor {
+                let mut ci: CURSORINFO = std::mem::zeroed();
+                ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+                if GetCursorInfo(&mut ci) != 0
+                    && (ci.flags & CURSOR_SHOWING) != 0
+                    && !ci.hCursor.is_null()
+                {
+                    let mut ii: ICONINFO = std::mem::zeroed();
+                    let (hx, hy) = if GetIconInfo(ci.hCursor, &mut ii) != 0 {
+                        if !ii.hbmMask.is_null() {
+                            DeleteObject(ii.hbmMask);
+                        }
+                        if !ii.hbmColor.is_null() {
+                            DeleteObject(ii.hbmColor);
+                        }
+                        (ii.xHotspot as i32, ii.yHotspot as i32)
+                    } else {
+                        (0, 0)
+                    };
+                    let cx = ci.ptScreenPos.x - x - hx;
+                    let cy = ci.ptScreenPos.y - y - hy;
+                    if cx > -64 && cx < self.src_w + 64 && cy > -64 && cy < self.src_h + 64 {
+                        let _ = DrawIconEx(
+                            self.hdc_src,
+                            cx,
+                            cy,
+                            ci.hCursor,
+                            0,
+                            0,
+                            0,
+                            std::ptr::null_mut(),
+                            DI_NORMAL,
+                        );
+                    }
+                }
+            }
+
+            if self.needs_scale {
+                let stretched = StretchBlt(
+                    self.hdc_dst,
+                    0,
+                    0,
+                    self.dst_w,
+                    self.dst_h,
+                    self.hdc_src,
+                    0,
+                    0,
+                    self.src_w,
+                    self.src_h,
+                    SRCCOPY,
+                );
+                if stretched == 0 {
+                    return Err("StretchBlt 缩放抓帧失败".into());
+                }
+            }
+
+            let _ = GdiFlush();
+            Ok(std::slice::from_raw_parts(self.bits_ptr, self.byte_len))
+        }
+    }
+
+    /// 抓取一帧并原地转换写入可复用的 RGBA8 缓冲区（避免每帧堆分配）。
+    pub fn capture_rgba_into(
+        &mut self,
+        x: i32,
+        y: i32,
+        show_cursor: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let bgra = self.capture_bgra_slice(x, y, show_cursor)?;
+        out.resize(bgra.len(), 0);
+        for (src, dst) in bgra.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for RegionCapturer {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, ReleaseDC, SelectObject};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+        unsafe {
+            if !self.hdc_dst.is_null() {
+                if !self.prev_dst.is_null() {
+                    SelectObject(self.hdc_dst, self.prev_dst);
+                }
+                DeleteDC(self.hdc_dst);
+            }
+            if !self.hdc_src.is_null() {
+                if !self.prev_src.is_null() {
+                    SelectObject(self.hdc_src, self.prev_src);
+                }
+                DeleteDC(self.hdc_src);
+            }
+            if !self.h_bmp_src.is_null() {
+                DeleteObject(self.h_bmp_src);
+            }
+            if !self.h_dib.is_null() {
+                DeleteObject(self.h_dib);
+            }
+            if !self.hdc_screen.is_null() {
+                ReleaseDC(GetDesktopWindow(), self.hdc_screen);
+            }
+        }
+    }
 }
 
 /// 默认数据根目录（截图 / 录屏）：与模型共用同一个「程序数据根目录」——

@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::core::capture::{
-    capture_region_for_recording, resolve_recordings_dir_with, unique_timestamped_path,
-};
+#[cfg(not(windows))]
+use crate::core::capture::capture_region_for_recording;
+#[cfg(windows)]
+use crate::core::capture::RegionCapturer;
+use crate::core::capture::{resolve_recordings_dir_with, unique_timestamped_path};
 use crate::core::settings::RecorderResolution;
 use crate::modules::recorder::gif_encoder::GifFileEncoder;
 use crate::modules::recorder::mp4_encoder::Mp4FileEncoder;
@@ -254,6 +256,9 @@ where
         (None, None)
     };
 
+    #[cfg(windows)]
+    let mut capturer = RegionCapturer::new(config.phys_w, config.phys_h, w, h, true)?;
+
     let start_at = Instant::now();
     let mut paused_total = Duration::ZERO;
     let mut pause_started: Option<Instant> = None;
@@ -297,9 +302,12 @@ where
         let active_elapsed = start_at.elapsed().saturating_sub(paused_total);
         let ts_100ns = (active_elapsed.as_nanos() / 100) as i64;
 
-        // 1. 抓视频帧并写入 H.264 编码器（支持按分辨率设置实时缩放）
+        // 1. 抓视频帧并写入 H.264 编码器（持久化 DIB 零拷贝直读，零每帧 GDI/堆分配）
         if ts_100ns > last_video_ts_100ns {
-            match capture_region_for_recording(
+            #[cfg(windows)]
+            let frame_res = capturer.capture_bgra_slice(config.phys_x, config.phys_y, config.show_cursor);
+            #[cfg(not(windows))]
+            let frame_res = capture_region_for_recording(
                 config.phys_x,
                 config.phys_y,
                 config.phys_w,
@@ -308,7 +316,8 @@ where
                 h,
                 config.show_cursor,
                 true,
-            ) {
+            );
+            match frame_res {
                 Ok(bgra) => {
                     let dur = if last_video_ts_100ns >= 0 {
                         (ts_100ns - last_video_ts_100ns).clamp(default_dur_100ns / 2, default_dur_100ns * 4)
@@ -424,6 +433,12 @@ where
         pipeline_started.elapsed().as_millis()
     );
 
+    let (gif_w, gif_h) = encoder.out_size();
+    #[cfg(windows)]
+    let mut capturer = RegionCapturer::new(config.phys_w, config.phys_h, gif_w, gif_h, false)?;
+    #[cfg(windows)]
+    let mut rgba_buf: Vec<u8> = Vec::with_capacity((gif_w as usize) * (gif_h as usize) * 4);
+
     let start_at = Instant::now();
     let mut paused_total = Duration::ZERO;
     let mut pause_started: Option<Instant> = None;
@@ -454,17 +469,33 @@ where
         }
 
         let tick_start = Instant::now();
+        #[cfg(windows)]
+        let captured = capturer
+            .capture_rgba_into(config.phys_x, config.phys_y, config.show_cursor, &mut rgba_buf)
+            .is_ok();
+        #[cfg(windows)]
+        if captured {
+            encoder.push_rgba_frame(&rgba_buf, gif_w, gif_h)?;
+            if !first_frame_logged {
+                first_frame_logged = true;
+                info!(
+                    "录屏：GIF 首帧已写入 {}ms",
+                    pipeline_started.elapsed().as_millis()
+                );
+            }
+        }
+        #[cfg(not(windows))]
         if let Ok(rgba) = capture_region_for_recording(
             config.phys_x,
             config.phys_y,
             config.phys_w,
             config.phys_h,
-            config.phys_w,
-            config.phys_h,
+            gif_w,
+            gif_h,
             config.show_cursor,
             false,
         ) {
-            encoder.push_rgba_frame(&rgba, config.phys_w, config.phys_h)?;
+            encoder.push_rgba_frame(&rgba, gif_w, gif_h)?;
             if !first_frame_logged {
                 first_frame_logged = true;
                 info!(

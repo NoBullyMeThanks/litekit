@@ -63,7 +63,6 @@ export function OverlayApp() {
   const [style, setStyle] = useState<OverlayStyleConfig>(DEFAULT_STYLE);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [clickThrough, setClickThrough] = useState(false);
-  const [audioLevel, setAudioLevel] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [hovered, setHovered] = useState(false);
   const [contentHeight, setContentHeight] = useState<number | null>(null);
@@ -73,6 +72,7 @@ export function OverlayApp() {
   styleRef.current = style;
   const appliedHeightRef = useRef<number | null>(null);
   const textRef = useRef<HTMLDivElement | null>(null);
+  const meterBarRefs = useRef<Array<HTMLElement | null>>([]);
   const idleTimerRef = useRef<number | null>(null);
   const clearTimerRef = useRef<number | null>(null);
   const latestDisplayedLineRef = useRef<SubtitleLine | null>(null);
@@ -215,7 +215,14 @@ export function OverlayApp() {
     }).then((fn) => unlisteners.push(fn));
 
     listen<number>('subtitle:audio-level', (event) => {
-      setAudioLevel(Math.min(1, event.payload * 8));
+      const level = Math.min(1, event.payload * 8);
+      for (let idx = 0; idx < METER_THRESHOLDS.length; idx += 1) {
+        const bar = meterBarRefs.current[idx];
+        if (!bar) continue;
+        const height = Math.max(16, Math.min(100, level * 100 * (0.85 + idx * 0.09)));
+        bar.style.height = `${height}%`;
+        bar.style.backgroundColor = level >= METER_THRESHOLDS[idx] ? '#f2f2ef' : '#52525b';
+      }
     }).then((fn) => unlisteners.push(fn));
 
     listen<string>('subtitle:error', (event) => {
@@ -359,18 +366,15 @@ export function OverlayApp() {
         >
           {style.show_audio_meter && (
             <div className="ov-meter" title="系统音频捕获电平">
-              {METER_THRESHOLDS.map((threshold, idx) => {
-                const height = Math.max(16, Math.min(100, audioLevel * 100 * (0.85 + idx * 0.09)));
-                return (
-                  <i
-                    key={idx}
-                    style={{
-                      height: `${height}%`,
-                      backgroundColor: audioLevel >= threshold ? '#f2f2ef' : '#52525b',
-                    }}
-                  />
-                );
-              })}
+              {METER_THRESHOLDS.map((_, idx) => (
+                <i
+                  key={idx}
+                  ref={(el) => {
+                    meterBarRefs.current[idx] = el;
+                  }}
+                  style={{ height: '16%', backgroundColor: '#52525b' }}
+                />
+              ))}
             </div>
           )}
 
