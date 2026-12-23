@@ -513,7 +513,8 @@ function NoteEditor({ record, theme }: { record: NoteRecord; theme: ThemeMode })
     >
       <header
         className={`note-heading${opacity <= 0 ? ' is-transparent' : ''}`}
-        style={{ opacity: opacity / 100 }}
+        style={opacity > 0 ? { opacity: opacity / 100 } : undefined}
+        title={opacity <= 0 ? '背景全透明：悬停此处可拖动或关闭，右键正文区调节透明度' : undefined}
         onMouseDown={(event) => {
           if (event.button === 0 && !(event.target as HTMLElement).closest('button')) {
             void nativeWindow.startDragging().catch((reason) => setError(String(reason)));

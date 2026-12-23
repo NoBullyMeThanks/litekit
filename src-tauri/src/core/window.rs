@@ -96,34 +96,92 @@ pub fn selector_label(session_id: u64, monitor_idx: usize) -> String {
     format!("{SELECTOR_PREFIX}{session_id}-{monitor_idx}")
 }
 
-/// 仅禁用 Windows 11 DWM 窗口显示/隐藏时的默认缩放淡入淡出动画（保留原生圆角），
-/// 避免系统默认动画与自定义高帧率淡入淡出打架。
+/// 动态切换 Windows 11 DWM 窗口过渡动画开关（按原始 HWND）。
+/// 仅在自定义分层淡入/淡出或截屏瞬时最小化期间临时禁用，结束后立即恢复，
+/// 避免长期禁用 DWM 过渡导致无边框可缩放窗口在最大化/还原时合成异常。
 #[cfg(windows)]
-fn disable_dwm_open_close_animation(win: &WebviewWindow) {
+fn set_dwm_transitions_disabled_raw(hwnd_raw: usize, disabled: bool) {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
     };
+    let flag: u32 = if disabled { 1 } else { 0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd_raw as *mut core::ffi::c_void,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            &flag as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn set_dwm_transitions_disabled(win: &WebviewWindow, disabled: bool) {
     if let Ok(hwnd) = win.hwnd() {
-        let disable: u32 = 1;
+        set_dwm_transitions_disabled_raw(hwnd.0 as usize, disabled);
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn set_dwm_transitions_disabled(_win: &WebviewWindow, _disabled: bool) {}
+
+/// 无边框可缩放窗口在最大化/还原切换时同步 Windows 11 圆角与 DWM 非客户区帧缓冲：
+/// 最大化时切为直角贴边，还原时恢复原生圆角，并触发 SWP_FRAMECHANGED + RedrawWindow + DwmFlush。
+#[cfg(windows)]
+pub(crate) fn sync_maximized_frame(win: &WebviewWindow, is_maximized: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmFlush, DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+    };
+    use windows_sys::Win32::Graphics::Gdi::{
+        RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    if let Ok(hwnd) = win.hwnd() {
+        let corner: u32 = if is_maximized {
+            DWMWCP_DONOTROUND as u32
+        } else {
+            DWMWCP_ROUND as u32
+        };
         unsafe {
             let _ = DwmSetWindowAttribute(
                 hwnd.0,
-                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-                &disable as *const u32 as *const _,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner as *const u32 as *const _,
                 std::mem::size_of::<u32>() as u32,
             );
+            let _ = SetWindowPos(
+                hwnd.0,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            let _ = RedrawWindow(
+                hwnd.0,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
+            let _ = DwmFlush();
         }
     }
 }
 
 #[cfg(not(windows))]
-fn disable_dwm_open_close_animation(_win: &WebviewWindow) {}
+pub(crate) fn sync_maximized_frame(_win: &WebviewWindow, _is_maximized: bool) {}
 
 /// 通过 Win32 分层窗口 Alpha（DWM GPU 合成，零 WebView2 重绘开销）对普通窗口做高帧率丝滑淡出并隐藏。
 #[cfg(windows)]
 pub async fn fade_out_and_hide_settings(app: &AppHandle) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, GWL_EXSTYLE,
+        LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         WS_EX_LAYERED,
     };
 
@@ -139,18 +197,26 @@ pub async fn fade_out_and_hide_settings(app: &AppHandle) {
     };
     let hwnd_raw = hwnd.0 as usize;
 
-    let had_layered = unsafe {
-        let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
-        let layered = (ex & WS_EX_LAYERED as i32) != 0;
-        if !layered {
-            SetWindowLongW(
-                hwnd_raw as *mut core::ffi::c_void,
-                GWL_EXSTYLE,
-                ex | WS_EX_LAYERED as i32,
-            );
-        }
-        let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 255, LWA_ALPHA);
-        layered
+    let (prep_tx, prep_rx) = tokio::sync::oneshot::channel::<bool>();
+    let _ = app.run_on_main_thread(move || {
+        set_dwm_transitions_disabled_raw(hwnd_raw, true);
+        let had_layered = unsafe {
+            let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
+            let layered = (ex & WS_EX_LAYERED as i32) != 0;
+            if !layered {
+                SetWindowLongW(
+                    hwnd_raw as *mut core::ffi::c_void,
+                    GWL_EXSTYLE,
+                    ex | WS_EX_LAYERED as i32,
+                );
+            }
+            let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 255, LWA_ALPHA);
+            layered
+        };
+        let _ = prep_tx.send(had_layered);
+    });
+    let Ok(had_layered) = prep_rx.await else {
+        return;
     };
 
     let duration = Duration::from_millis(95);
@@ -192,8 +258,18 @@ pub async fn fade_out_and_hide_settings(app: &AppHandle) {
                     GWL_EXSTYLE,
                     ex & !(WS_EX_LAYERED as i32),
                 );
+                let _ = SetWindowPos(
+                    hwnd_raw as *mut core::ffi::c_void,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
             }
         }
+        set_dwm_transitions_disabled_raw(hwnd_raw, false);
         let _ = tx.send(());
     });
     let _ = rx.await;
@@ -208,7 +284,8 @@ pub async fn fade_out_and_hide_settings(app: &AppHandle) {
 #[cfg(windows)]
 pub async fn fade_in_settings_window(app: &AppHandle) -> Result<(), String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, GWL_EXSTYLE,
+        LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         WS_EX_LAYERED,
     };
 
@@ -229,26 +306,29 @@ pub async fn fade_in_settings_window(app: &AppHandle) -> Result<(), String> {
         return rx.await.map_err(|_| "展开主界面中断".to_string())?;
     };
 
-    let had_layered = unsafe {
-        let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
-        let layered = (ex & WS_EX_LAYERED as i32) != 0;
-        if !layered {
-            SetWindowLongW(
-                hwnd_raw as *mut core::ffi::c_void,
-                GWL_EXSTYLE,
-                ex | WS_EX_LAYERED as i32,
-            );
-        }
-        let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 0, LWA_ALPHA);
-        layered
-    };
-
     let app_main = app.clone();
+    let (prep_tx, prep_rx) = tokio::sync::oneshot::channel::<bool>();
     let _ = app.run_on_main_thread(move || {
+        set_dwm_transitions_disabled_raw(hwnd_raw, true);
+        let had_layered = unsafe {
+            let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
+            let layered = (ex & WS_EX_LAYERED as i32) != 0;
+            if !layered {
+                SetWindowLongW(
+                    hwnd_raw as *mut core::ffi::c_void,
+                    GWL_EXSTYLE,
+                    ex | WS_EX_LAYERED as i32,
+                );
+            }
+            let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 0, LWA_ALPHA);
+            layered
+        };
         if let Some(win) = app_main.get_webview_window(SETTINGS_LABEL) {
-            bring_normal_window_to_front(&win);
+            bring_normal_window_to_front_raw(&win);
         }
+        let _ = prep_tx.send(had_layered);
     });
+    let had_layered = prep_rx.await.unwrap_or(false);
 
     let duration = Duration::from_millis(110);
     let started = std::time::Instant::now();
@@ -274,17 +354,38 @@ pub async fn fade_in_settings_window(app: &AppHandle) -> Result<(), String> {
         tokio::time::sleep(Duration::from_millis(6)).await;
     }
 
-    unsafe {
-        let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 255, LWA_ALPHA);
-        if !had_layered {
-            let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
-            SetWindowLongW(
-                hwnd_raw as *mut core::ffi::c_void,
-                GWL_EXSTYLE,
-                ex & !(WS_EX_LAYERED as i32),
-            );
+    let app_finish = app.clone();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let _ = app.run_on_main_thread(move || {
+        unsafe {
+            let _ = SetLayeredWindowAttributes(hwnd_raw as *mut core::ffi::c_void, 0, 255, LWA_ALPHA);
+            if !had_layered {
+                let ex = GetWindowLongW(hwnd_raw as *mut core::ffi::c_void, GWL_EXSTYLE);
+                SetWindowLongW(
+                    hwnd_raw as *mut core::ffi::c_void,
+                    GWL_EXSTYLE,
+                    ex & !(WS_EX_LAYERED as i32),
+                );
+                let _ = SetWindowPos(
+                    hwnd_raw as *mut core::ffi::c_void,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
         }
-    }
+        set_dwm_transitions_disabled_raw(hwnd_raw, false);
+        // 淡入结束且移除 WS_EX_LAYERED 后再由 Tauri 同步内部 WindowFlags::VISIBLE = true，
+        // 既避免淡入期间被 tao 清掉 WS_EX_LAYERED，也保证后续最大化/还原不会与 tao 状态脱节。
+        if let Some(win) = app_finish.get_webview_window(SETTINGS_LABEL) {
+            let _ = win.show();
+        }
+        let _ = done_tx.send(());
+    });
+    let _ = done_rx.await;
     Ok(())
 }
 
@@ -569,8 +670,8 @@ pub(crate) fn show_window_no_activate(win: &WebviewWindow) {
 }
 
 /// 在 Win32 主 UI 线程安全置顶并聚焦窗口：
-/// 用 `AttachThreadInput + SetForegroundWindow` 替代 `tao` 会伪造 `VK_LMENU(Alt)` 按键的 `set_focus()`，
-/// 彻底避免在用户刚按完 `Alt+A` 时向系统注入假 Alt 键干扰菜单栏/热键状态。
+/// 先由 Tauri `win.show()` 同步内部 `WindowFlags::VISIBLE`，再用 `AttachThreadInput + SetForegroundWindow`
+/// 替代 `tao` 会伪造 `VK_LMENU(Alt)` 按键的 `set_focus()`。
 #[cfg(windows)]
 pub fn focus_window_safely(win: &WebviewWindow) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -579,6 +680,7 @@ pub fn focus_window_safely(win: &WebviewWindow) {
         SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW,
     };
 
+    let _ = win.show();
     if let Ok(hwnd) = win.hwnd() {
         unsafe {
             let _ = ShowWindow(hwnd.0, SW_SHOW);
@@ -619,11 +721,10 @@ pub fn focus_window_safely(win: &WebviewWindow) {
     let _ = win.set_focus();
 }
 
-/// 将普通非置顶主窗口（如 LiteKit 设置/工具箱主窗）可靠地还原并提到前台聚焦，
-/// 不设置永久 `HWND_TOPMOST`（确保其他软件仍可正常覆盖主窗口），
-/// 配合单实例的 `AllowSetForegroundWindow` 与 `AttachThreadInput` 彻底解决 Windows 后台唤起只闪任务栏的问题。
+/// 仅通过原生 Win32 将普通窗口显示并提到前台，不调用 `win.show()`（仅供分层 Alpha 淡入期间使用，
+/// 避免 `tao` 的 `SetWindowLongW(GWL_EXSTYLE)` 清掉临时挂载的 `WS_EX_LAYERED`）。
 #[cfg(windows)]
-pub fn bring_normal_window_to_front(win: &WebviewWindow) {
+fn bring_normal_window_to_front_raw(win: &WebviewWindow) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
@@ -657,6 +758,19 @@ pub fn bring_normal_window_to_front(win: &WebviewWindow) {
             }
         }
     }
+}
+
+/// 将普通非置顶主窗口（如 LiteKit 设置/工具箱主窗、文件互传窗）可靠地还原并提到前台聚焦，
+/// 必须先通过 Tauri `win.show()` / `win.unminimize()` 同步 `tao` 内部 `WindowFlags::VISIBLE` 状态，
+/// 否则后续调用 `maximize()`/`toggleMaximize()` 时 `tao` 会认为窗口仍处于隐藏态、跳过 `ShowWindow(SW_MAXIMIZE)`
+/// 却给窗口样式写入 `WS_MAXIMIZE`，导致外框尺寸不变而 WebView2 内部视口被撑到全屏。
+#[cfg(windows)]
+pub fn bring_normal_window_to_front(win: &WebviewWindow) {
+    if win.is_minimized().unwrap_or(false) {
+        let _ = win.unminimize();
+    }
+    let _ = win.show();
+    bring_normal_window_to_front_raw(win);
 }
 
 #[cfg(not(windows))]
@@ -732,7 +846,7 @@ pub fn flush_window_state(app: &AppHandle) {
 
 /// 为无边框主窗口开启 Windows 11 原生圆角（与柔和阴影配合，顶栏与正文融为一体）。
 #[cfg(windows)]
-fn enable_win11_round_corners(win: &WebviewWindow) {
+pub(crate) fn enable_win11_round_corners(win: &WebviewWindow) {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
@@ -750,7 +864,7 @@ fn enable_win11_round_corners(win: &WebviewWindow) {
 }
 
 #[cfg(not(windows))]
-fn enable_win11_round_corners(_win: &WebviewWindow) {}
+pub(crate) fn enable_win11_round_corners(_win: &WebviewWindow) {}
 
 /// 同步 Windows DWM 深色/浅色沉浸式边框属性，避免窗口初次显示或切换主题时闪烁白边。
 #[cfg(windows)]
@@ -791,10 +905,11 @@ pub fn reveal_settings_window(app: &AppHandle) {
         .unwrap_or(false);
 
     if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
+        bring_normal_window_to_front(&win);
         if should_maximize {
             let _ = win.maximize();
+            sync_maximized_frame(&win, true);
         }
-        bring_normal_window_to_front(&win);
     }
     state.settings_ready.store(true, Ordering::SeqCst);
     close_dock_window(app);
@@ -881,16 +996,16 @@ pub fn ensure_settings_window(app: &AppHandle) -> Result<(), String> {
     }
 
     enable_win11_round_corners(&win);
-    disable_dwm_open_close_animation(&win);
     apply_dwm_theme(&win, is_light);
     disable_alt_menu_loop(app, &win);
 
     // 监听窗口移动/缩放/关闭：
-    // 1) 实时记录正常态位置、尺寸与最大化状态；
+    // 1) 实时记录正常态位置、尺寸与最大化状态，并在最大化/还原切换时同步 Windows 11 圆角与 DWM 帧缓冲；
     // 2) 关闭按钮 / Alt+F4 按配置决定最小化至托盘或直接退出程序；
     // 3) 窗口销毁时确保落盘窗口状态，并恢复可能处于挂起状态的全局热键（防热键录入中途关窗导致热键永久失效）。
     let app_on_event = app.clone();
     let win_on_event = win.clone();
+    let last_maximized = Arc::new(AtomicBool::new(false));
     win.on_window_event(move |event| match event {
         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
             let state = app_on_event.state::<crate::AppState>();
@@ -901,6 +1016,12 @@ pub fn ensure_settings_window(app: &AppHandle) -> Result<(), String> {
                 return;
             }
             let is_max = win_on_event.is_maximized().unwrap_or(false);
+            if matches!(event, tauri::WindowEvent::Resized(_)) {
+                let prev_max = last_maximized.swap(is_max, Ordering::AcqRel);
+                if prev_max != is_max {
+                    sync_maximized_frame(&win_on_event, is_max);
+                }
+            }
             if let Ok(mut ws) = state.window_state.lock() {
                 if is_max {
                     if let Some(ref mut b) = ws.settings {
@@ -1356,11 +1477,19 @@ pub fn open_ocr_result_window(
         return Ok(());
     }
 
+    let is_light = app
+        .state::<crate::AppState>()
+        .is_light_theme
+        .load(Ordering::Acquire);
+    let ocr_url = format!(
+        "ocr-result.html?theme={}",
+        if is_light { "light" } else { "dark" }
+    );
     let _kicker = MainThreadPumpKicker::start();
     let win = WebviewWindowBuilder::new(
         app,
         OCR_RESULT_LABEL,
-        WebviewUrl::App("ocr-result.html".into()),
+        WebviewUrl::App(ocr_url.into()),
     )
     .title("LiteKit OCR")
     .visible(false)
@@ -1539,11 +1668,19 @@ pub fn open_recorder_bar_window(
         return Ok(());
     }
 
+    let is_light = app
+        .state::<crate::AppState>()
+        .is_light_theme
+        .load(Ordering::Acquire);
+    let rec_url = format!(
+        "recorder.html?theme={}",
+        if is_light { "light" } else { "dark" }
+    );
     let _kicker = MainThreadPumpKicker::start();
     let win = WebviewWindowBuilder::new(
         app,
         RECORDER_BAR_LABEL,
-        WebviewUrl::App("recorder.html".into()),
+        WebviewUrl::App(rec_url.into()),
     )
     .title("LiteKit 录屏")
     .visible(false)
@@ -1682,8 +1819,16 @@ fn open_or_update_toast_window(app: &AppHandle, payload: &ToastPayload) -> Resul
         return Ok(());
     }
 
+    let is_light = app
+        .state::<crate::AppState>()
+        .is_light_theme
+        .load(Ordering::Acquire);
+    let toast_url = format!(
+        "toast.html?theme={}",
+        if is_light { "light" } else { "dark" }
+    );
     let _kicker = MainThreadPumpKicker::start();
-    let win = WebviewWindowBuilder::new(app, TOAST_LABEL, WebviewUrl::App("toast.html".into()))
+    let win = WebviewWindowBuilder::new(app, TOAST_LABEL, WebviewUrl::App(toast_url.into()))
         .title("LiteKit 提示")
         .visible(false)
         .inner_size(win_w, win_h)

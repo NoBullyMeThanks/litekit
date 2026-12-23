@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LogicalPosition, LogicalSize, getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  AlertCircle,
   GripHorizontal,
   Languages,
   Lock,
@@ -381,8 +382,9 @@ export function OverlayApp() {
           <div className="ov-text">
             <div ref={textRef}>
               {errorMsg ? (
-                <div className="flex items-center justify-center gap-3 text-sm text-white/90 subtitle-shadow">
-                  <span className="truncate">⚠ {errorMsg}</span>
+                <div className="flex items-center justify-center gap-2.5 text-sm text-white/95 subtitle-shadow">
+                  <AlertCircle className="w-4 h-4 text-[#f87171] shrink-0" />
+                  <span className="truncate">{errorMsg}</span>
                   {!clickThrough && (
                     <button
                       onMouseDown={(e) => e.stopPropagation()}

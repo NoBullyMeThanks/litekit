@@ -4,7 +4,7 @@
   <p>轻量级 Windows 桌面模块化效率工具箱 —— 实时双语字幕 · 截图识字贴图 · 轻量录屏 · 划词词典</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-3.0.0-141413?style=flat-square" alt="Version 3.0.0" />
+    <img src="https://img.shields.io/badge/version-3.0.1-141413?style=flat-square" alt="Version 3.0.1" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-141413?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/Tauri-2.x-141413?style=flat-square" alt="Tauri 2" />
     <img src="https://img.shields.io/badge/license-MIT-141413?style=flat-square" alt="MIT License" />
@@ -30,6 +30,18 @@
 | **文件互传** | — | iPhone、iPad 用 Safari 扫码与 Windows 双向传输原文件，手机端无需安装 App |
 
 ---
+
+## Windows 安装包
+
+在项目根目录运行 `pnpm tauri build --bundles nsis`。打包前会检查项目和构建目录的 Windows 完整性级别，完成后会复查项目、主程序和 NSIS 安装包。检查失败时命令返回非零退出码，请勿分发该次构建。
+
+如果检测到低完整性，请先检查工作区和上级目录的权限来源。发布时建议将安装包复制到工作区之外，并对副本再次运行以下检查，避免后续工作区权限变更影响交付文件。
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\check-integrity.ps1 "安装包的完整路径"
+```
+
+直接调用 `cargo tauri` 或 `pnpm exec tauri` 会绕过项目的检查脚本。
 
 ## 开源协议
 

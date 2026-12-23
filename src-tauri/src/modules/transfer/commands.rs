@@ -1,7 +1,7 @@
 use std::io::Cursor;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use qrcode::QrCode;
@@ -11,8 +11,8 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowB
 use super::server::{self, Adapter, Session, Snapshot};
 use crate::core::capture::default_app_data_root;
 use crate::core::window::{
-    bring_normal_window_to_front, disable_alt_menu_loop, theme_background_color,
-    MainThreadPumpKicker,
+    apply_dwm_theme, bring_normal_window_to_front, disable_alt_menu_loop,
+    enable_win11_round_corners, sync_maximized_frame, theme_background_color, MainThreadPumpKicker,
 };
 use crate::AppState;
 
@@ -100,12 +100,26 @@ pub async fn open_transfer_window(app: AppHandle) -> Result<(), String> {
             .build()
             .map_err(|e| format!("打开文件互传窗口失败：{e}"))?;
             drop(kicker);
+            enable_win11_round_corners(&window);
+            apply_dwm_theme(&window, light);
             disable_alt_menu_loop(&dispatch, &window);
             let app = dispatch.clone();
-            window.on_window_event(move |event| {
-                if matches!(event, tauri::WindowEvent::Destroyed) {
+            let win_on_event = window.clone();
+            let last_maximized = Arc::new(AtomicBool::new(false));
+            window.on_window_event(move |event| match event {
+                tauri::WindowEvent::Resized(_) => {
+                    if win_on_event.is_minimized().unwrap_or(false) {
+                        return;
+                    }
+                    let is_max = win_on_event.is_maximized().unwrap_or(false);
+                    if last_maximized.swap(is_max, Ordering::AcqRel) != is_max {
+                        sync_maximized_frame(&win_on_event, is_max);
+                    }
+                }
+                tauri::WindowEvent::Destroyed => {
                     app.state::<AppState>().transfer.close();
                 }
+                _ => {}
             });
             bring_normal_window_to_front(&window);
             Ok(())

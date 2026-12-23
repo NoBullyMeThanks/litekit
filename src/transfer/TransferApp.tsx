@@ -1,13 +1,14 @@
-﻿import { useCallback, useEffect, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
-  ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, CircleHelp, Copy, FolderOpen,
+  AlertCircle, ArrowDownToLine, ArrowUpFromLine, Check, CircleHelp, Copy, FolderOpen,
   Maximize2, Minus, Minimize2, Plus, QrCode, RotateCw, Smartphone, X,
 } from 'lucide-react';
-import type { AppSettings } from '../shared/types';
+import { ThemedSelect, type SelectOption } from '../shared/ThemedSelect';
+import type { AppSettings, ThemeMode } from '../shared/types';
 
 type Adapter = { name: string; ip: string; kind: 'wifi' | 'ethernet' | 'other' };
 type Pair = { id: string; code: string };
@@ -30,10 +31,21 @@ type Session = {
 };
 type Status = { session?: Session; receiveDir: string; notice?: string };
 
-function adapterOption(adapter: Adapter) {
+function formatAdapterLabel(adapter: Adapter): string {
   const type = { wifi: 'Wi-Fi', ethernet: '以太网', other: '' }[adapter.kind];
   const name = type && adapter.name !== type ? `${type} (${adapter.name})` : adapter.name;
-  return <option key={adapter.ip} value={adapter.ip}>{name} · {adapter.ip}</option>;
+  return `${name} · ${adapter.ip}`;
+}
+
+function getInitialThemeFromUrl(): ThemeMode {
+  try {
+    const t = new URLSearchParams(location.search).get('theme');
+    if (t === 'light' || t === 'dark') {
+      document.documentElement.setAttribute('data-theme', t);
+      return t;
+    }
+  } catch {}
+  return 'light';
 }
 
 function formatBytes(bytes: number) {
@@ -45,6 +57,7 @@ function formatBytes(bytes: number) {
 
 function TransferTitleBar() {
   const [maximized, setMaximized] = useState(false);
+  const lastDownRef = useRef<{ time: number; x: number; y: number }>({ time: 0, x: 0, y: 0 });
 
   useEffect(() => {
     const window = getCurrentWindow();
@@ -65,19 +78,51 @@ function TransferTitleBar() {
     };
   }, []);
 
+  const handleToggleMaximize = async () => {
+    try {
+      const win = getCurrentWindow();
+      const wasMaximized = await win.isMaximized();
+      if (wasMaximized) {
+        await win.unmaximize();
+      } else {
+        await win.maximize();
+      }
+      setMaximized(await win.isMaximized());
+      window.requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+    } catch {}
+  };
+
+  const handleTitlebarMouseDown = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (e.button !== 0) return;
+    const now = Date.now();
+    const prev = lastDownRef.current;
+    const dist = Math.hypot(e.screenX - prev.x, e.screenY - prev.y);
+    if (e.detail === 2 || (now - prev.time < 320 && dist <= 6)) {
+      lastDownRef.current = { time: 0, x: 0, y: 0 };
+      e.preventDefault();
+      void handleToggleMaximize();
+      return;
+    }
+    lastDownRef.current = { time: now, x: e.screenX, y: e.screenY };
+    void getCurrentWindow().startDragging().catch(() => {});
+  };
+
   const controls = 'transfer-window-control';
   const sizeAction = maximized ? '窗口化还原' : '最大化';
   return (
-    <header className="transfer-titlebar" data-tauri-drag-region="deep">
+    <header className="transfer-titlebar" onMouseDown={handleTitlebarMouseDown}>
       <div className="transfer-heading">
-        <span className="transfer-symbol"><QrCode size={17} aria-hidden="true" /></span>
+        <span className="transfer-symbol"><QrCode size={16} aria-hidden="true" /></span>
         <h1>文件互传</h1>
       </div>
       <div className="transfer-window-controls">
         <button type="button" className={controls} title="最小化" aria-label="最小化"
           onClick={() => void getCurrentWindow().minimize().catch(() => {})}><Minus size={14} /></button>
         <button type="button" className={controls} title={sizeAction} aria-label={sizeAction}
-          onClick={() => void getCurrentWindow().toggleMaximize().catch(() => {})}>
+          onClick={() => void handleToggleMaximize()}>
           {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
         </button>
         <button type="button" className={`${controls} transfer-window-close`} title="关闭文件互传" aria-label="关闭文件互传"
@@ -118,7 +163,7 @@ function TransferRow({ file, onCancel }: { file: Transfer; onCancel: (id: string
 }
 
 export function TransferApp() {
-  const [theme, setTheme] = useState(() => new URLSearchParams(location.search).get('theme') || 'dark');
+  const [theme, setTheme] = useState<ThemeMode>(getInitialThemeFromUrl);
   const [adapters, setAdapters] = useState<Adapter[]>([]);
   const [showAllAdapters, setShowAllAdapters] = useState(false);
   const [ip, setIp] = useState('');
@@ -130,12 +175,35 @@ export function TransferApp() {
   const [copied, setCopied] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const isLight = theme === 'light';
   const session = status.session;
   const active = Boolean(session);
   const selected = adapters.find((adapter) => adapter.ip === ip);
   const commonAdapters = adapters.filter((adapter) => adapter.kind !== 'other');
   const otherAdapters = adapters.filter((adapter) => adapter.kind === 'other');
   const showOtherAdapters = showAllAdapters || !commonAdapters.length || selected?.kind === 'other';
+
+  const adapterOptions = useMemo<Array<SelectOption<string>>>(() => {
+    const list: Array<SelectOption<string>> = commonAdapters.map((adapter) => ({
+      value: adapter.ip,
+      label: formatAdapterLabel(adapter),
+    }));
+    if (showOtherAdapters && otherAdapters.length > 0) {
+      list.push(
+        ...otherAdapters.map((adapter) => ({
+          value: adapter.ip,
+          label: formatAdapterLabel(adapter),
+          group: '其他网卡',
+        })),
+      );
+    }
+    return list;
+  }, [commonAdapters, otherAdapters, showOtherAdapters]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.style.backgroundColor = theme === 'light' ? '#fafaf9' : '#0a0a09';
+  }, [theme]);
 
   const readStatus = useCallback(async () => {
     setStatus(await invoke<Status>('transfer_status'));
@@ -252,7 +320,12 @@ export function TransferApp() {
           {active && <button className="transfer-button app-btn-subtle" disabled={busy}
             onClick={() => void run(() => invoke('transfer_stop'))}>结束互传</button>}
         </div>
-        {(error || status.notice) && <p className="transfer-error" role="alert">{error || status.notice}</p>}
+        {(error || status.notice) && (
+          <p className={`transfer-error${error ? ' is-error' : ''}`} role="alert">
+            <AlertCircle size={15} className="shrink-0" aria-hidden="true" />
+            <span>{error || status.notice}</span>
+          </p>
+        )}
         <div className="transfer-columns">
           <section className="transfer-panel app-card transfer-connection" aria-labelledby="transfer-connect-title">
             <div className="transfer-panel-title">
@@ -273,17 +346,17 @@ export function TransferApp() {
                     onClick={toggleOtherAdapters}>{showOtherAdapters ? '只看常用网卡' : '显示全部网卡'}</button>
                 )}
               </div>
-              <div className="transfer-select">
-                <select id="transfer-adapter" className="app-input" value={ip}
-                  disabled={checking || !adapters.length} onChange={(event) => setIp(event.target.value)}>
-                  <option value="" disabled>{checking ? '正在检测…' : adapters.length ? '请选择网卡' : '未检测到可用网卡'}</option>
-                  {commonAdapters.map(adapterOption)}
-                  {showOtherAdapters && otherAdapters.length > 0 && (
-                    <optgroup label="其他网卡">{otherAdapters.map(adapterOption)}</optgroup>
-                  )}
-                </select>
-                <ChevronDown size={16} aria-hidden="true" />
-              </div>
+              <ThemedSelect<string>
+                id="transfer-adapter"
+                value={ip}
+                isLight={isLight}
+                disabled={checking || !adapters.length}
+                placeholder={checking ? '正在检测…' : adapters.length ? '请选择网卡' : '未检测到可用网卡'}
+                ariaLabel="局域网网卡"
+                className="w-full min-h-[32px]"
+                options={adapterOptions}
+                onChange={setIp}
+              />
               {!checking && !adapters.length && (
                 <p className="transfer-hint">连接 Wi-Fi 或网线后，刷新网卡列表。</p>
               )}

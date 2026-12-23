@@ -2,7 +2,7 @@
   /* 便签沿用轻量词典浮窗的黑白配色：纸白 / 近黑双层底色 + 墨色强调，无任何色相。 */
   --note-paper: 255 255 255;
   --note-ink: #111110;
-  --note-muted: #6b6b66;
+  --note-muted: #6e6e68;
   --note-accent: #141413;
   --note-border-rgb: 17 17 16;
   --note-border-alpha: .12;
@@ -25,7 +25,7 @@
 .note-window[data-theme="dark"] {
   --note-paper: 20 20 19;
   --note-ink: #f2f2ef;
-  --note-muted: #a5a5a0;
+  --note-muted: #8e8e87;
   --note-accent: #f2f2ef;
   --note-border-rgb: 255 255 255;
   --note-border-alpha: .14;
@@ -52,12 +52,21 @@
   padding: 6px 10px;
   border-bottom: 1px solid var(--note-border);
   cursor: grab;
-  transition: opacity 120ms ease;
+  transition: opacity 140ms ease, background-color 140ms ease;
 }
 
 .note-heading:active { cursor: grabbing; }
-/* 透明度归零时标题栏只剩不可见、不可点的空壳，便签只显示正文。 */
-.note-heading.is-transparent { pointer-events: none; }
+/* 透明度归零时平时隐藏标题栏，悬停顶栏或键盘聚焦时自动淡入，避免无退路拖动/关闭。 */
+.note-heading.is-transparent {
+  opacity: 0;
+  border-bottom-color: transparent;
+}
+.note-heading.is-transparent:hover,
+.note-heading.is-transparent:focus-within {
+  opacity: 0.94;
+  background-color: rgb(var(--note-paper) / 92%);
+  border-bottom-color: rgb(var(--note-border-rgb) / var(--note-border-alpha));
+}
 
 .note-title, .note-controls {
   display: flex;
@@ -273,10 +282,11 @@
   justify-content: space-between;
   align-items: baseline;
   gap: 6px;
-  padding: 5px 11px;
-  border-top: 1px solid var(--note-border);
-  background: var(--note-hover);
+  padding: 6px 11px;
+  border-top: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
   font-size: 12px;
 }
 .note-alert span { max-height: 3.2em; overflow: auto; }
-.note-alert button { flex: none; cursor: pointer; color: var(--note-accent); text-decoration: underline; }
+.note-alert button { flex: none; cursor: pointer; color: var(--danger); font-weight: 600; text-decoration: underline; }

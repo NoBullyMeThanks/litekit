@@ -23,8 +23,13 @@
   --bg-canvas-glow: none;
   --border-hairline: rgba(17, 17, 16, 0.07);
   --border-card: rgba(17, 17, 16, 0.085);
-  --border-strong: rgba(17, 17, 16, 0.2);
-  --border-kbd: rgba(17, 17, 16, 0.13);
+  --border-input: rgba(17, 17, 16, 0.44);
+  --border-strong: rgba(17, 17, 16, 0.44);
+  --border-kbd: rgba(17, 17, 16, 0.16);
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
   --shadow-card: 0 1px 2px rgba(17, 17, 16, 0.04);
   --shadow-card-hover:
     0 8px 20px -8px rgba(17, 17, 16, 0.16),
@@ -35,15 +40,19 @@
     0 0 0 1px rgba(17, 17, 16, 0.05);
   --shadow-kbd: 0 1px 0 rgba(17, 17, 16, 0.05);
   --text-primary: #111110;
-  --text-secondary: #63635e;
-  --text-muted: #9a9a94;
+  --text-secondary: #5c5c57;
+  --text-muted: #6e6e68;
   --accent: #141413;
   --accent-soft: rgba(17, 17, 16, 0.055);
-  --accent-border: rgba(17, 17, 16, 0.22);
+  --accent-border: rgba(17, 17, 16, 0.36);
   --ink: #141413;
-  --ink-soft: rgba(17, 17, 16, 0.055);
-  --ink-border: rgba(17, 17, 16, 0.22);
+  --ink-soft: rgba(17, 17, 16, 0.06);
+  --ink-border: rgba(17, 17, 16, 0.44);
   --ink-contrast: #ffffff;
+  --danger: #b91c1c;
+  --danger-soft: rgba(185, 28, 28, 0.08);
+  --danger-border: rgba(185, 28, 28, 0.34);
+  --warning: #a16207;
   --scrollbar-thumb: rgba(17, 17, 16, 0.18);
   --scrollbar-thumb-hover: rgba(17, 17, 16, 0.34);
 }
@@ -64,8 +73,9 @@
   --bg-canvas-glow: none;
   --border-hairline: rgba(255, 255, 255, 0.07);
   --border-card: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.24);
-  --border-kbd: rgba(255, 255, 255, 0.13);
+  --border-input: rgba(255, 255, 255, 0.34);
+  --border-strong: rgba(255, 255, 255, 0.34);
+  --border-kbd: rgba(255, 255, 255, 0.16);
   --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --shadow-card-hover:
     inset 0 1px 0 rgba(255, 255, 255, 0.05),
@@ -74,15 +84,19 @@
   --shadow-nav-active: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --shadow-kbd: inset 0 -1px 0 rgba(0, 0, 0, 0.5);
   --text-primary: #f2f2ef;
-  --text-secondary: #a5a5a0;
-  --text-muted: #76766f;
+  --text-secondary: #adada8;
+  --text-muted: #8e8e87;
   --accent: #f2f2ef;
-  --accent-soft: rgba(255, 255, 255, 0.07);
-  --accent-border: rgba(255, 255, 255, 0.28);
+  --accent-soft: rgba(255, 255, 255, 0.08);
+  --accent-border: rgba(255, 255, 255, 0.34);
   --ink: #f2f2ef;
-  --ink-soft: rgba(255, 255, 255, 0.07);
-  --ink-border: rgba(255, 255, 255, 0.28);
+  --ink-soft: rgba(255, 255, 255, 0.08);
+  --ink-border: rgba(255, 255, 255, 0.38);
   --ink-contrast: #0a0a09;
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.13);
+  --danger-border: rgba(248, 113, 113, 0.4);
+  --warning: #fbbf24;
   --scrollbar-thumb: rgba(242, 242, 239, 0.16);
   --scrollbar-thumb-hover: rgba(242, 242, 239, 0.3);
 }
@@ -95,9 +109,22 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    font-family:
+      "Segoe UI",
+      "Microsoft YaHei UI",
+      "Microsoft YaHei",
+      "PingFang SC",
+      system-ui,
+      -apple-system,
+      sans-serif;
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  /* 全局统一键盘焦点环：保证键盘导航清晰可见，不干扰鼠标点击 */
+  :is(button, a, input, select, textarea, [role="button"], [role="switch"], [tabindex]):focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
   }
 
   input,
@@ -289,15 +316,30 @@
 
 .app-input {
   background-color: var(--bg-input);
-  border: 1px solid var(--border-card);
+  border: 1px solid var(--border-input);
   color: var(--text-primary);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.app-input:hover:not(:disabled) {
+  border-color: var(--ink);
 }
 
 .app-input:focus {
   outline: none;
-  border-color: var(--ink-border);
-  box-shadow: 0 0 0 3px var(--ink-soft);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 2px var(--ink-soft);
+}
+
+.app-input:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.app-error-banner {
+  background-color: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
 }
 
 .subtitle-shadow {
@@ -421,10 +463,7 @@
 
 @keyframes dock-snap-settle {
   0% {
-    transform: scale(0.975);
-  }
-  60% {
-    transform: scale(1.01);
+    transform: scale(0.985);
   }
   100% {
     transform: scale(1);
@@ -445,10 +484,7 @@
 
 @keyframes dock-icon-pop {
   0% {
-    transform: scale(0.86);
-  }
-  55% {
-    transform: scale(1.12);
+    transform: scale(0.92);
   }
   100% {
     transform: scale(1);
@@ -456,7 +492,7 @@
 }
 
 .dock-enter {
-  animation: dock-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: dock-enter 180ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
 .dock-exit {
@@ -468,19 +504,19 @@
 }
 
 .dock-morph-in {
-  animation: dock-morph-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: dock-morph-in 170ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
 .dock-morph-in-left {
-  animation: dock-morph-in-left 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: dock-morph-in-left 170ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
 .dock-morph-in-right {
-  animation: dock-morph-in-right 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: dock-morph-in-right 170ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
 .dock-snap-settle {
-  animation: dock-snap-settle 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: dock-snap-settle 140ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
 .dock-edge-pulse {
@@ -489,13 +525,13 @@
 }
 
 .dock-icon-pop {
-  animation: dock-icon-pop 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: dock-icon-pop 140ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
 @keyframes theme-icon-swap {
   0% {
     opacity: 0;
-    transform: rotate(-72deg) scale(0.55);
+    transform: rotate(-45deg) scale(0.75);
   }
   100% {
     opacity: 1;
@@ -504,5 +540,16 @@
 }
 
 .theme-icon-swap {
-  animation: theme-icon-swap 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: theme-icon-swap 180ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

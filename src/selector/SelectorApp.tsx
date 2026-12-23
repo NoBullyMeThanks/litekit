@@ -1408,7 +1408,7 @@ export function SelectorApp() {
       {/* 悬停自动识别软件窗口时的尺寸与快捷提示角标 */}
       {hoverViewportRect && hoverWin && (
         <div
-          className="fixed z-20 pointer-events-none px-2 py-0.5 rounded bg-zinc-950/88 border border-white/20 text-[11px] font-mono text-zinc-100 flex items-center gap-1.5 shadow-lg"
+          className="fixed z-20 pointer-events-none px-2 py-0.5 rounded bg-zinc-950/88 border border-white/20 text-[11px] font-mono tabular-nums text-zinc-100 flex items-center gap-1.5 shadow-lg"
           style={{
             left: Math.max(8, Math.min(window.innerWidth - 220, hoverViewportRect.x)),
             top:
@@ -1425,7 +1425,7 @@ export function SelectorApp() {
       {/* 选区像素尺寸角标 */}
       {selection && selection.w >= 6 && selection.h >= 6 && (
         <div
-          className="fixed z-20 pointer-events-none px-2 py-0.5 rounded bg-zinc-950/85 border border-white/15 text-[11px] font-mono text-zinc-200"
+          className="fixed z-20 pointer-events-none px-2 py-0.5 rounded bg-zinc-950/85 border border-white/15 text-[11px] font-mono tabular-nums text-zinc-200"
           style={{
             left: Math.max(8, selection.x),
             top: selection.y >= 28 ? selection.y - 24 : selection.y + 6,
