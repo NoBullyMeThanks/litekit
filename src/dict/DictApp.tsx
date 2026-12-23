@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  AlertCircle,
   BookOpen,
   Check,
   Copy,
@@ -10,6 +11,7 @@ import {
   Loader2,
   Pin,
   PinOff,
+  RotateCw,
   Search,
   Sparkles,
   Volume2,
@@ -345,11 +347,8 @@ export function DictApp() {
             </span>
             {result?.status === 'done' && result.source_label && (
               <span
-                className={`text-[10px] px-1.5 py-0.5 rounded-md truncate ${
-                  isLight
-                    ? 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
-                    : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
-                }`}
+                title={result.source_label}
+                className="text-[10px] px-1.5 py-0.5 rounded-md truncate tabular-nums bg-[var(--bg-subtle)] text-[var(--text-muted)]"
               >
                 {result.source_label}
                 {result.elapsed_ms > 0 ? ` · ${result.elapsed_ms}ms` : ''}
@@ -402,7 +401,7 @@ export function DictApp() {
               value={input}
               onChange={(e) => handleInputChange(e.target.value)}
               placeholder="输入中/英文单词或句子，回车查询…"
-              className="w-full rounded-xl app-input pl-8 pr-8 py-1.5 text-xs select-text"
+              className="w-full rounded-lg app-input pl-8 pr-8 py-1.5 text-xs select-text"
             />
             {input && (
               <button
@@ -484,8 +483,19 @@ export function DictApp() {
           )}
 
           {result?.status === 'error' && (
-            <div className="py-10 text-center text-xs text-[var(--text-primary)] px-4">
-              ⚠ {result.error || '查询失败'}
+            <div className="py-8 px-3 flex flex-col items-center justify-center gap-2.5 text-center">
+              <div className="w-full rounded-lg px-3 py-2.5 app-error-banner text-xs inline-flex items-start justify-center gap-2 text-left">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="break-words">{result.error || '查询失败'}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => triggerLookup(result.query)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium app-btn-subtle cursor-pointer select-none"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+                重试查询
+              </button>
             </div>
           )}
 
@@ -697,7 +707,21 @@ export function DictApp() {
                   </button>
                 )}
 
-                {aiError && <div className="text-[11px] text-[var(--text-primary)]">⚠ {aiError}</div>}
+                {aiError && (
+                  <div className="rounded-lg px-2.5 py-2 app-error-banner text-[11px] flex items-center justify-between gap-2">
+                    <span className="inline-flex items-start gap-1.5 min-w-0">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span className="break-words">{aiError}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAiExplain}
+                      className="shrink-0 underline cursor-pointer font-medium"
+                    >
+                      重试
+                    </button>
+                  </div>
+                )}
 
                 {aiText && (
                   <div className="rounded-xl p-2.5 bg-[var(--bg-subtle)] space-y-1">

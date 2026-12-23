@@ -14,8 +14,9 @@ use crate::core::capture::{
 };
 use crate::core::window::{
     close_all_selector_windows, close_pin_window_by_label, focus_window_safely,
-    has_open_selector_windows, open_pin_window_physical, open_selector_window, show_toast_popup,
-    show_window_no_activate, SELECTOR_PREFIX, SETTINGS_LABEL,
+    has_open_selector_windows, open_pin_window_physical, open_selector_window,
+    set_dwm_transitions_disabled, show_toast_popup, show_window_no_activate, SELECTOR_PREFIX,
+    SETTINGS_LABEL,
 };
 use crate::AppState;
 
@@ -102,10 +103,12 @@ pub async fn start_selector_with_mode(
 
     if hide_settings {
         if let Some(win) = app.get_webview_window(SETTINGS_LABEL) {
-            // 直接最小化（已禁用 DWM 缩放动画），仅等待 40ms DWM 合成一帧即可抓屏，省去原 220ms 盲等
+            // 仅在抓屏前最小化瞬间临时禁用 DWM 缩放动画，等待 40ms 合成一帧后立即恢复
             let minimized_at = Instant::now();
+            set_dwm_transitions_disabled(&win, true);
             let _ = win.minimize();
             tokio::time::sleep(Duration::from_millis(40)).await;
+            set_dwm_transitions_disabled(&win, false);
             info!("选区：主界面最小化等待 {}ms", minimized_at.elapsed().as_millis());
         }
     }

@@ -41,7 +41,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { FlipFlow, MasonryLayout } from '../shared/FluidLayout';
+import { FlipFlow } from '../shared/FluidLayout';
 import { ThemedSelect } from '../shared/ThemedSelect';
 import type {
   AppSettings,
@@ -274,11 +274,13 @@ export function SettingsApp() {
     message: string;
     visible: boolean;
   } | null>(null);
+  const [confirmDeletePkgId, setConfirmDeletePkgId] = useState<string | null>(null);
   const toastFadeTimerRef = useRef<number | null>(null);
   const toastClearTimerRef = useRef<number | null>(null);
+  const sliderSaveTimerRef = useRef<number | null>(null);
 
   const query = toolQuery.trim().toLowerCase();
-  const byName = modules.filter(mod => mod.name.includes(query));
+  const byName = modules.filter((mod) => mod.name.toLowerCase().includes(query));
   const visibleTools = byName.length ? byName : modules.filter(mod =>
     [TOOL_TAGLINES[mod.id], mod.description, mod.id].join(' ').toLowerCase().includes(query)
   );
@@ -354,6 +356,7 @@ export function SettingsApp() {
     return () => {
       if (highlightStartTimerRef.current) window.clearTimeout(highlightStartTimerRef.current);
       if (highlightClearTimerRef.current) window.clearTimeout(highlightClearTimerRef.current);
+      if (sliderSaveTimerRef.current) window.clearTimeout(sliderSaveTimerRef.current);
     };
   }, []);
 
@@ -636,8 +639,23 @@ export function SettingsApp() {
     if (ok) showToast('ok', '已恢复默认快捷键');
   };
 
+  const persistSettingsDebounced = useCallback(
+    (next: AppSettings, delayMs = 150) => {
+      setSettings(next);
+      if (sliderSaveTimerRef.current) window.clearTimeout(sliderSaveTimerRef.current);
+      sliderSaveTimerRef.current = window.setTimeout(() => {
+        sliderSaveTimerRef.current = null;
+        invoke('save_settings', { newSettings: next }).catch((err) => {
+          showToast('err', String(err));
+        });
+      }, delayMs);
+    },
+    [showToast],
+  );
+
   const handleSwitchTab = (nextTab: NavTab) => {
     if (recordingHotkey) cancelHotkeyRecording();
+    setConfirmDeletePkgId(null);
     setTab(nextTab);
   };
 
@@ -762,6 +780,7 @@ export function SettingsApp() {
   };
 
   const handleDeletePackage = async (pkgId: string) => {
+    setConfirmDeletePkgId(null);
     try {
       const updated = await invoke<ModelPackageStatus[]>('delete_model_package', {
         packageId: pkgId,
@@ -776,9 +795,17 @@ export function SettingsApp() {
   const handleToggleMaximize = async () => {
     try {
       const win = getCurrentWindow();
-      await win.toggleMaximize();
+      const wasMaximized = await win.isMaximized();
+      if (wasMaximized) {
+        await win.unmaximize();
+      } else {
+        await win.maximize();
+      }
       const next = await win.isMaximized();
       setIsMaximized(next);
+      window.requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
     } catch {}
   };
 
@@ -975,7 +1002,7 @@ export function SettingsApp() {
               value={apiCfg.api_base}
               onChange={(e) => updateApi({ api_base: e.target.value })}
               placeholder="请输入接口地址"
-              className="w-full rounded-xl app-input px-3 py-1.5 text-xs font-mono select-text"
+              className="w-full rounded-lg app-input px-3 py-1.5 text-xs font-mono select-text"
             />
           </div>
 
@@ -986,7 +1013,7 @@ export function SettingsApp() {
               value={apiCfg.model}
               onChange={(e) => updateApi({ model: e.target.value })}
               placeholder="请输入模型名称"
-              className="w-full rounded-xl app-input px-3 py-1.5 text-xs font-mono select-text"
+              className="w-full rounded-lg app-input px-3 py-1.5 text-xs font-mono select-text"
             />
           </div>
         </div>
@@ -998,20 +1025,19 @@ export function SettingsApp() {
             value={apiCfg.api_key}
             onChange={(e) => updateApi({ api_key: e.target.value })}
             placeholder="请输入 API Key"
-            className="w-full rounded-xl app-input px-3 py-1.5 text-xs font-mono select-text"
+            className="w-full rounded-lg app-input px-3 py-1.5 text-xs font-mono select-text"
           />
         </div>
       </div>
     );
   };
 
-  /** 统一的模型卡片渲染（供语音识别 / 文本翻译 / 屏幕识字分区共用） */
+  /** 统一的模型卡片渲染（供语音识别 / 文本翻译 / 屏幕识字 / 离线词典分区共用，严格遵循黑白单色设计体系） */
   const renderModelCard = (opts: {
     pkgId: string;
     title: string;
     tags: string[];
     icon: React.ComponentType<{ className?: string }>;
-    iconClass: string;
     selectable?: {
       selected: boolean;
       onSelect: () => void;
@@ -1020,6 +1046,7 @@ export function SettingsApp() {
     const pkg = getPkg(opts.pkgId);
     const installed = pkg?.installed ?? false;
     const isBusy = downloadingId === opts.pkgId;
+    const isConfirmingDelete = confirmDeletePkgId === opts.pkgId;
     const Icon = opts.icon;
     const selected = opts.selectable?.selected ?? false;
 
@@ -1029,14 +1056,30 @@ export function SettingsApp() {
       <div
         key={opts.pkgId}
         data-scroll-target={opts.pkgId}
+        role={opts.selectable ? 'button' : undefined}
+        tabIndex={opts.selectable ? 0 : undefined}
         onClick={opts.selectable ? opts.selectable.onSelect : undefined}
-        className={`w-[290px] shrink-0 rounded-2xl p-3.5 flex flex-col justify-between gap-3 transition-all ${
+        onKeyDown={
+          opts.selectable
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  opts.selectable?.onSelect();
+                }
+              }
+            : undefined
+        }
+        className={`w-[296px] shrink-0 rounded-xl p-3.5 flex flex-col justify-between gap-3 transition-all ${
           opts.selectable ? 'app-card-interactive cursor-pointer' : 'app-card'
         } ${selected ? 'app-card-selected' : ''} ${isHighlighted ? 'app-attention-flash' : ''}`}
       >
         <div className="flex items-center gap-2.5">
           <div
-            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${opts.iconClass}`}
+            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border transition-colors ${
+              selected
+                ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--ink-contrast)]'
+                : 'bg-[var(--bg-subtle)] border-[var(--border-card)] text-[var(--text-primary)]'
+            }`}
           >
             <Icon className="w-4 h-4" />
           </div>
@@ -1048,9 +1091,7 @@ export function SettingsApp() {
                   {opts.title}
                 </span>
                 {selected && (
-                  <span
-                    className="text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 bg-[var(--ink-soft)] text-[var(--ink)]"
-                  >
+                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 bg-[var(--ink-soft)] text-[var(--ink)]">
                     使用中
                   </span>
                 )}
@@ -1061,32 +1102,53 @@ export function SettingsApp() {
                 onClick={(e) => e.stopPropagation()}
               >
                 {installed ? (
-                  <>
-                    <span className="inline-flex items-center gap-1 text-xs font-medium px-1 text-[var(--text-secondary)]">
-                      <CheckCircle2 className="w-4 h-4 text-[var(--text-primary)]" />
-                      已安装
-                    </span>
-                    <button
-                      type="button"
-                      disabled={Boolean(downloadingId)}
-                      onClick={() => handleDeletePackage(opts.pkgId)}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-40 transition"
-                      title="删除模型"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </>
+                  isConfirmingDelete ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={Boolean(downloadingId)}
+                        onClick={() => handleDeletePackage(opts.pkgId)}
+                        className="px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)] hover:opacity-90 cursor-pointer disabled:opacity-40 transition"
+                      >
+                        确认删除
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeletePkgId(null)}
+                        className="px-1.5 py-1 rounded-lg text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
+                      >
+                        取消
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="inline-flex items-center gap-1 text-xs font-medium px-1 text-[var(--text-secondary)]">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[var(--text-primary)]" />
+                        已安装
+                      </span>
+                      <button
+                        type="button"
+                        disabled={Boolean(downloadingId)}
+                        onClick={() => setConfirmDeletePkgId(opts.pkgId)}
+                        aria-label={`删除 ${opts.title}`}
+                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer disabled:opacity-40 transition"
+                        title="删除模型"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )
                 ) : (
                   <button
                     type="button"
                     disabled={Boolean(downloadingId)}
                     onClick={() => handleDownloadPackage(opts.pkgId)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium app-btn-subtle disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium app-btn-subtle disabled:opacity-50 cursor-pointer"
                   >
                     {isBusy ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
-                      <Download className="w-4 h-4" />
+                      <Download className="w-3.5 h-3.5" />
                     )}
                     {isBusy ? '下载中' : '下载'}
                   </button>
@@ -1094,7 +1156,7 @@ export function SettingsApp() {
               </div>
             </div>
 
-            <div className="mt-1 flex items-center gap-1.5 text-xs text-[var(--text-secondary)] whitespace-nowrap overflow-hidden">
+            <div className="mt-1 flex items-center gap-1.5 text-xs text-[var(--text-secondary)] whitespace-nowrap overflow-hidden tabular-nums">
               {opts.tags.map((tag, idx) => (
                 <span key={tag} className="inline-flex items-center gap-1.5 shrink-0">
                   {idx > 0 && <span className="text-[var(--text-muted)]">·</span>}
@@ -1109,7 +1171,7 @@ export function SettingsApp() {
           <div className="space-y-1.5 pt-1 border-t border-[var(--border-hairline)]">
             <div className="flex justify-between text-xs text-[var(--text-secondary)]">
               <span className="truncate pr-2">{progress.stage}</span>
-              <span className="font-mono shrink-0">{progress.percent.toFixed(0)}%</span>
+              <span className="font-mono tabular-nums shrink-0">{progress.percent.toFixed(0)}%</span>
             </div>
             <div className="h-1.5 w-full rounded-full bg-[var(--bg-subtle)] overflow-hidden">
               <div
@@ -1132,16 +1194,19 @@ export function SettingsApp() {
       {inAppToast && (
         <div className="pointer-events-none absolute top-12 left-[184px] right-0 z-50 flex justify-center px-6">
           <div
-            className={`max-w-[520px] inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl border backdrop-blur-xl transition-all duration-200 ${
+            role={inAppToast.kind === 'err' ? 'alert' : 'status'}
+            className={`max-w-[520px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border backdrop-blur-xl transition-all duration-150 shadow-[0_8px_24px_rgba(0,0,0,0.14)] ${
               inAppToast.visible
                 ? 'opacity-100 translate-y-0 scale-100'
                 : 'opacity-0 -translate-y-1.5 scale-95'
             } ${
-              'bg-[var(--bg-elevated)] border-[var(--border-card)] shadow-[0_8px_24px_rgba(0,0,0,0.14)] text-[var(--text-primary)]'
+              inAppToast.kind === 'err'
+                ? 'bg-[var(--bg-elevated)] border-[var(--danger-border)] text-[var(--text-primary)]'
+                : 'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]'
             }`}
           >
             {inAppToast.kind === 'err' ? (
-              <AlertCircle className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
+              <AlertCircle className="w-4 h-4 text-[var(--danger)] shrink-0" />
             ) : (
               <CheckCircle2 className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
             )}
@@ -1252,7 +1317,10 @@ export function SettingsApp() {
                             {isActive && <Check className="w-3.5 h-3.5 text-[var(--ink)]" />}
                           </span>
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                        <div
+                          title={mode.desc}
+                          className="text-[11px] text-[var(--text-muted)] truncate mt-0.5"
+                        >
                           {mode.desc}
                         </div>
                       </div>
@@ -1313,7 +1381,7 @@ export function SettingsApp() {
                 type="button"
                 onClick={() => invoke('stop_screen_recording').catch(() => {})}
                 title="点击停止录屏"
-                className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full cursor-pointer transition font-mono app-live-chip"
+                className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full cursor-pointer transition font-mono tabular-nums app-live-chip"
               >
                 <span className="w-1.5 h-1.5 rounded-full app-live-dot animate-pulse" />
                 {formatTimer(recorderStatus.elapsed_sec)}
@@ -1390,23 +1458,74 @@ export function SettingsApp() {
           {/* TAB 1: 工具箱（默认主页） */}
           {tab === 'toolbox' && (
             <div className="toolbox-home space-y-5 w-full">
-              <div className="flex items-center justify-between">
-                <h1 className="text-[24px] font-semibold tracking-tight">工具箱</h1>
-                <label className="flex items-center gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3 py-2 text-[var(--text-secondary)] focus-within:border-[var(--ink)]">
-                  <Search size={16} />
-                  <input type="search" ref={searchRef} value={toolQuery} placeholder="搜索工具" aria-label="搜索工具"
-                    onChange={event => setToolQuery(event.target.value)}
-                    onKeyDown={event => {
+              <div className="flex items-center justify-between gap-4">
+                <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
+                  工具箱
+                </h1>
+                <label className="flex items-center gap-2 rounded-lg border border-[var(--border-input)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[var(--text-secondary)] transition focus-within:border-[var(--ink)] focus-within:ring-2 focus-within:ring-[var(--ink-soft)]">
+                  <Search size={14} className="shrink-0 text-[var(--text-muted)]" />
+                  <input
+                    type="text"
+                    ref={searchRef}
+                    value={toolQuery}
+                    placeholder="搜索工具"
+                    aria-label="搜索工具"
+                    onChange={(event) => setToolQuery(event.target.value)}
+                    onKeyDown={(event) => {
                       if (event.key === 'Escape') setToolQuery('');
-                      if (event.key === 'Enter' && visibleTools.length === 1 && !event.nativeEvent.isComposing) {
-                        event.currentTarget.closest('.toolbox-home')?.querySelector<HTMLButtonElement>('.tile')?.click();
+                      if (
+                        event.key === 'Enter' &&
+                        visibleTools.length === 1 &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.currentTarget
+                          .closest('.toolbox-home')
+                          ?.querySelector<HTMLButtonElement>('.tile')
+                          ?.click();
                       }
                     }}
-                    className="w-28 text-[13px] outline-none" />
-                  <kbd className="app-kbd rounded px-1 text-[11px]">Ctrl K</kbd>
+                    className="w-28 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] bg-transparent focus-visible:outline-none outline-none"
+                  />
+                  {toolQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolQuery('');
+                        searchRef.current?.focus();
+                      }}
+                      aria-label="清空搜索"
+                      title="清空搜索 (Esc)"
+                      className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
+                    >
+                      <X size={12} />
+                    </button>
+                  ) : (
+                    <kbd className="app-kbd rounded px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-secondary)]">
+                      Ctrl+K
+                    </kbd>
+                  )}
                 </label>
               </div>
-              {toolQuery && !visibleTools.length && <p className="text-sm text-[var(--text-secondary)]">没有匹配的工具</p>}
+              {toolQuery && !visibleTools.length && (
+                <div className="rounded-xl app-card py-12 px-4 flex flex-col items-center justify-center gap-2.5 text-center">
+                  <div className="w-9 h-9 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-card)] flex items-center justify-center text-[var(--text-muted)]">
+                    <Search size={16} />
+                  </div>
+                  <p className="text-[13px] text-[var(--text-secondary)]">
+                    没有找到与「{toolQuery.trim()}」匹配的工具
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolQuery('');
+                      searchRef.current?.focus();
+                    }}
+                    className="px-3 py-1 rounded-lg text-xs font-medium app-btn-subtle cursor-pointer"
+                  >
+                    清空搜索
+                  </button>
+                </div>
+              )}
               <div className="tool-grid">
                 {visibleTools.map((mod) => {
                   const Icon = toolIcons[mod.id] ?? Settings;
@@ -1496,13 +1615,14 @@ export function SettingsApp() {
           {tab === 'models' && (
             <div className="space-y-6 w-full pb-4">
               <div className="flex items-center justify-between">
-                <h1 className="text-[17px] font-semibold tracking-tight text-[var(--text-primary)]">
+                <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
                   模型管理
                 </h1>
                 <button
                   type="button"
                   onClick={refreshPackages}
-                  className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
+                  aria-label="刷新本地模型状态"
+                  className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
                   title="刷新本地模型状态"
                 >
                   <RefreshCw className="w-4 h-4" />
@@ -1520,8 +1640,6 @@ export function SettingsApp() {
                     title: 'SenseVoice',
                     tags: ['中/英/日/韩/粤', '230 MB', 'CPU'],
                     icon: Zap,
-                    iconClass:
-                      'bg-gradient-to-br from-amber-400 to-orange-500 text-white shadow-sm shadow-orange-500/25',
                     selectable: {
                       selected: settings.asr_engine === 'sense_voice',
                       onSelect: () => {
@@ -1545,8 +1663,6 @@ export function SettingsApp() {
                       'CUDA / CPU',
                     ],
                     icon: AudioLines,
-                    iconClass:
-                      'bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm shadow-indigo-500/25',
                     selectable: {
                       selected: settings.asr_engine === 'whisper_turbo',
                       onSelect: () => {
@@ -1571,6 +1687,8 @@ export function SettingsApp() {
                 <FlipFlow className="flex flex-wrap gap-3">
                   {/* 选项 1：免 Key 在线翻译 */}
                   <div
+                    role="button"
+                    tabIndex={0}
                     onClick={() => {
                       if (settings.translator_engine !== 'online_free') {
                         persistSettings(
@@ -1581,29 +1699,46 @@ export function SettingsApp() {
                         });
                       }
                     }}
-                    className={`w-[290px] shrink-0 rounded-2xl p-3.5 flex items-center gap-2.5 app-card-interactive cursor-pointer transition-all ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (settings.translator_engine !== 'online_free') {
+                          persistSettings(
+                            { ...settings, translator_engine: 'online_free' },
+                            true,
+                          ).then((ok) => {
+                            if (ok) showToast('ok', '已切换为在线翻译');
+                          });
+                        }
+                      }
+                    }}
+                    className={`w-[296px] shrink-0 rounded-xl p-3.5 flex items-center gap-2.5 app-card-interactive cursor-pointer transition-all ${
                       settings.translator_engine === 'online_free' ? 'app-card-selected' : ''
                     }`}
                   >
-                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-sm shadow-blue-500/25">
+                    <div
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border transition-colors ${
+                        settings.translator_engine === 'online_free'
+                          ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--ink-contrast)]'
+                          : 'bg-[var(--bg-subtle)] border-[var(--border-card)] text-[var(--text-primary)]'
+                      }`}
+                    >
                       <Globe className="w-4 h-4" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
                             在线翻译
                           </span>
                           {settings.translator_engine === 'online_free' && (
-                            <span
-                              className="text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 bg-[var(--ink-soft)] text-[var(--ink)]"
-                            >
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 bg-[var(--ink-soft)] text-[var(--ink)]">
                               使用中
                             </span>
                           )}
                         </div>
                         <div
-                          className="shrink-0 flex items-center gap-1.5"
+                          className="shrink-0 flex items-center gap-1"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <button
@@ -1629,6 +1764,8 @@ export function SettingsApp() {
 
                   {/* 选项 2：自定义 AI 接口 */}
                   <div
+                    role="button"
+                    tabIndex={0}
                     onClick={() => {
                       if (settings.translator_engine !== 'custom_api') {
                         persistSettings(
@@ -1647,29 +1784,54 @@ export function SettingsApp() {
                         });
                       }
                     }}
-                    className={`w-[290px] shrink-0 rounded-2xl p-3.5 flex items-center gap-2.5 app-card-interactive cursor-pointer transition-all ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (settings.translator_engine !== 'custom_api') {
+                          persistSettings(
+                            {
+                              ...settings,
+                              translator_engine: 'custom_api',
+                              custom_api: settings.custom_api ?? {
+                                api_base: '',
+                                api_key: '',
+                                model: '',
+                              },
+                            },
+                            true,
+                          ).then((ok) => {
+                            if (ok) showToast('ok', '已切换为自定义 AI 接口');
+                          });
+                        }
+                      }
+                    }}
+                    className={`w-[296px] shrink-0 rounded-xl p-3.5 flex items-center gap-2.5 app-card-interactive cursor-pointer transition-all ${
                       settings.translator_engine === 'custom_api' ? 'app-card-selected' : ''
                     }`}
                   >
-                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-gradient-to-br from-fuchsia-500 to-purple-600 text-white shadow-sm shadow-fuchsia-500/25">
+                    <div
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border transition-colors ${
+                        settings.translator_engine === 'custom_api'
+                          ? 'bg-[var(--ink)] border-[var(--ink)] text-[var(--ink-contrast)]'
+                          : 'bg-[var(--bg-subtle)] border-[var(--border-card)] text-[var(--text-primary)]'
+                      }`}
+                    >
                       <Sparkles className="w-4 h-4" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
                             自定义 AI 接口
                           </span>
                           {settings.translator_engine === 'custom_api' && (
-                            <span
-                              className="text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 bg-[var(--ink-soft)] text-[var(--ink)]"
-                            >
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 bg-[var(--ink-soft)] text-[var(--ink)]">
                               使用中
                             </span>
                           )}
                         </div>
                         <div
-                          className="shrink-0 flex items-center gap-1.5"
+                          className="shrink-0 flex items-center gap-1"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <button
@@ -1699,8 +1861,6 @@ export function SettingsApp() {
                     title: 'Qwen2.5-1.5B',
                     tags: ['多语种离线', '1.06 GB', '本地模型'],
                     icon: Cpu,
-                    iconClass:
-                      'bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-sm shadow-emerald-500/25',
                     selectable: {
                       selected: settings.translator_engine === 'qwen25_local',
                       onSelect: () => {
@@ -1729,8 +1889,6 @@ export function SettingsApp() {
                     title: 'PP-OCRv4',
                     tags: ['中英文字', '硬字幕追踪', '15 MB'],
                     icon: ScanText,
-                    iconClass:
-                      'bg-gradient-to-br from-cyan-400 to-sky-600 text-white shadow-sm shadow-cyan-500/25',
                   })}
                 </FlipFlow>
               </section>
@@ -1746,8 +1904,6 @@ export function SettingsApp() {
                     title: 'ECDICT 全量词库',
                     tags: ['77 万英汉词条', '音标考纲词态', '80 MB'],
                     icon: BookOpen,
-                    iconClass:
-                      'bg-gradient-to-br from-rose-400 to-pink-600 text-white shadow-sm shadow-rose-500/25',
                   })}
                 </FlipFlow>
               </section>
@@ -1756,613 +1912,646 @@ export function SettingsApp() {
 
           {/* TAB 3: 统一设置中心 */}
           {tab === 'settings' && (
-            <MasonryLayout columnWidth={480} gap={20} className="pb-4">
-              {/* 1. 外观主题 */}
-              <section className="w-full space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  外观主题
-                </h2>
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => persistSettings({ ...settings, theme: 'light' })}
-                    className={`rounded-2xl p-3.5 text-left cursor-pointer app-card-interactive flex items-center justify-between gap-3 ${
-                      isLight ? '!border-[var(--ink)] !bg-[var(--bg-card)]' : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-white border border-[var(--border-card)] shadow-xs flex items-center justify-center text-[#141413]">
-                        <Sun className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-                          日间模式
-                        </div>
-                        <div className="text-xs text-[var(--text-muted)]">纯净白色主调</div>
-                      </div>
-                    </div>
-                    {isLight && <CheckCircle2 className="w-4 h-4 text-[var(--ink)] shrink-0" />}
-                  </button>
+            <div className="space-y-5 w-full pb-4">
+              <div className="flex items-center justify-between">
+                <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
+                  设置
+                </h1>
+              </div>
 
-                  <button
-                    type="button"
-                    onClick={() => persistSettings({ ...settings, theme: 'dark' })}
-                    className={`rounded-2xl p-3.5 text-left cursor-pointer app-card-interactive flex items-center justify-between gap-3 ${
-                      !isLight ? '!border-[var(--ink)] !bg-[var(--bg-card)]' : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-[#0b0c0f] border border-white/15 flex items-center justify-center text-[#f2f2ef]">
-                        <Moon className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-                          夜间模式
+              <div className="grid grid-cols-1 min-[980px]:grid-cols-2 gap-5 items-start">
+                {/* 左列：外观 / 常规 / 文件路径 / 快捷键 */}
+                <div className="space-y-5 min-w-0">
+                  {/* 1. 外观主题 */}
+                  <section className="w-full space-y-2.5">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      外观主题
+                    </h2>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => persistSettings({ ...settings, theme: 'light' })}
+                        className={`rounded-xl p-3.5 text-left cursor-pointer app-card-interactive flex items-center justify-between gap-3 ${
+                          isLight ? '!border-[var(--ink)] !bg-[var(--bg-card)]' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-white border border-[var(--border-card)] shadow-xs flex items-center justify-center text-[#141413] shrink-0">
+                            <Sun className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                              日间模式
+                            </div>
+                            <div className="text-xs text-[var(--text-muted)] truncate">
+                              纯净白色主调
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-xs text-[var(--text-muted)]">深邃黑色主调</div>
-                      </div>
-                    </div>
-                    {!isLight && <CheckCircle2 className="w-4 h-4 text-[var(--ink)] shrink-0" />}
-                  </button>
-                </div>
-              </section>
+                        {isLight && <CheckCircle2 className="w-4 h-4 text-[var(--ink)] shrink-0" />}
+                      </button>
 
-              {/* 2. 常规设置（开机自启动 / 关闭窗口行为） */}
-              <section className="w-full space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  常规设置
-                </h2>
-                <div className="rounded-2xl app-card divide-y divide-[var(--border-hairline)] overflow-hidden">
-                  <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                        开机自启动
-                      </div>
-                      <div className="text-xs text-[var(--text-muted)] mt-0.5">
-                        登录 Windows 后自动静默启动至系统托盘
-                      </div>
-                    </div>
-                    <ToggleSwitch
-                      checked={Boolean(settings.auto_start)}
-                      onChange={(val) =>
-                        persistSettings({ ...settings, auto_start: val }).then((ok) => {
-                          if (ok) showToast('ok', val ? '已开启开机自启动' : '已关闭开机自启动');
-                        })
-                      }
-                    />
-                  </div>
-
-                  <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                        关闭窗口时
-                      </div>
-                      <div className="text-xs text-[var(--text-muted)] mt-0.5">
-                        选择点击主界面右上角关闭按钮时的行为
-                      </div>
-                    </div>
-                    <ThemedSelect<CloseAction>
-                      value={settings.close_action ?? 'minimize_to_tray'}
-                      isLight={isLight}
-                      className="shrink-0 min-w-[144px]"
-                      onChange={(val) =>
-                        persistSettings({
-                          ...settings,
-                          close_action: val,
-                        })
-                      }
-                      options={[
-                        { value: 'minimize_to_tray', label: '最小化到系统托盘' },
-                        { value: 'exit', label: '直接退出程序' },
-                      ]}
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* 3. 文件保存位置（截图 / 录屏 / 本地模型完全统一功能栏） */}
-              <section className="w-full space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  文件保存位置
-                </h2>
-                <div className="rounded-2xl app-card divide-y divide-[var(--border-hairline)] overflow-hidden">
-                  {(
-                    [
-                      {
-                        kind: 'screenshots',
-                        label: '截图保存目录',
-                        path: mediaDirs ? mediaDirs[0] : '加载中…',
-                        isCustom: Boolean(settings.screenshots_dir),
-                      },
-                      {
-                        kind: 'recordings',
-                        label: '录屏保存目录',
-                        path: mediaDirs ? mediaDirs[1] : '加载中…',
-                        isCustom: Boolean(settings.recordings_dir),
-                      },
-                      {
-                        kind: 'models',
-                        label: '本地模型目录',
-                        path: modelsDir || '加载中…',
-                        isCustom: Boolean(settings.models_dir),
-                      },
-                    ] as const
-                  ).map((row) => (
-                    <div
-                      key={row.kind}
-                      className="px-4 py-3.5 flex items-center justify-between gap-4"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                          {row.label}
+                      <button
+                        type="button"
+                        onClick={() => persistSettings({ ...settings, theme: 'dark' })}
+                        className={`rounded-xl p-3.5 text-left cursor-pointer app-card-interactive flex items-center justify-between gap-3 ${
+                          !isLight ? '!border-[var(--ink)] !bg-[var(--bg-card)]' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-[#0b0c0f] border border-white/15 flex items-center justify-center text-[#f2f2ef] shrink-0">
+                            <Moon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                              夜间模式
+                            </div>
+                            <div className="text-xs text-[var(--text-muted)] truncate">
+                              深邃黑色主调
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-xs font-mono text-[var(--text-muted)] truncate mt-0.5">
-                          {row.path}
-                        </div>
-                      </div>
-                      <div className="shrink-0 flex items-center gap-1.5">
-                        {row.isCustom && (
-                          <button
-                            type="button"
-                            onClick={() => handleResetSaveDir(row.kind)}
-                            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
-                            title="恢复默认目录"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                          </button>
+                        {!isLight && (
+                          <CheckCircle2 className="w-4 h-4 text-[var(--ink)] shrink-0" />
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handlePickSaveDir(row.kind)}
-                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium app-btn-subtle inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <FolderCog className="w-4 h-4" />
-                          更改
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => invoke('open_media_dir', { kind: row.kind }).catch(() => {})}
-                          className="p-1.5 rounded-lg app-btn-subtle cursor-pointer"
-                          title="在文件资源管理器中打开"
-                        >
-                          <FolderOpen className="w-4 h-4" />
-                        </button>
+                      </button>
+                    </div>
+                  </section>
+
+                  {/* 2. 常规设置（开机自启动 / 关闭窗口行为） */}
+                  <section className="w-full space-y-2.5">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      常规设置
+                    </h2>
+                    <div className="rounded-xl app-card divide-y divide-[var(--border-hairline)] overflow-hidden">
+                      <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                            开机自启动
+                          </div>
+                          <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                            登录 Windows 后自动静默启动至系统托盘
+                          </div>
+                        </div>
+                        <ToggleSwitch
+                          checked={Boolean(settings.auto_start)}
+                          onChange={(val) =>
+                            persistSettings({ ...settings, auto_start: val }).then((ok) => {
+                              if (ok) showToast('ok', val ? '已开启开机自启动' : '已关闭开机自启动');
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                            关闭窗口时
+                          </div>
+                          <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                            选择点击主界面右上角关闭按钮时的行为
+                          </div>
+                        </div>
+                        <ThemedSelect<CloseAction>
+                          value={settings.close_action ?? 'minimize_to_tray'}
+                          isLight={isLight}
+                          className="shrink-0 min-w-[144px]"
+                          onChange={(val) =>
+                            persistSettings({
+                              ...settings,
+                              close_action: val,
+                            })
+                          }
+                          options={[
+                            { value: 'minimize_to_tray', label: '最小化到系统托盘' },
+                            { value: 'exit', label: '直接退出程序' },
+                          ]}
+                        />
                       </div>
                     </div>
-                  ))}
-                </div>
-              </section>
+                  </section>
 
-              {/* 3. 音频与悬浮字幕设置 */}
-              <section className="w-full space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    音频与悬浮字幕
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={refreshDevices}
-                    className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
-                    title="刷新音频设备"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="rounded-2xl app-card p-4 space-y-5">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                    <div className="space-y-2">
-                      <label className="text-xs font-medium text-[var(--text-primary)] block">
-                        捕获音频输出设备
-                      </label>
-                      <ThemedSelect<string>
-                        value={settings.audio_device_id ?? ''}
-                        isLight={isLight}
-                        className="w-full py-2"
-                        onChange={(val) =>
-                          persistSettings(
-                            { ...settings, audio_device_id: val || null },
-                            true,
-                          )
-                        }
-                        options={[
-                          { value: '', label: '系统默认播放设备' },
-                          ...devices.map((d) => ({
-                            value: d.id,
-                            label: `${d.is_default ? '★ ' : ''}${d.name}`,
-                          })),
-                        ]}
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="text-xs font-medium text-[var(--text-primary)] block">
-                        识别语种偏好
-                      </label>
-                      <ThemedSelect<string>
-                        value={settings.source_lang || 'auto'}
-                        isLight={isLight}
-                        className="w-full py-2"
-                        onChange={(val) =>
-                          persistSettings({ ...settings, source_lang: val }, true)
-                        }
-                        options={[
-                          { value: 'auto', label: '自动识别' },
-                          { value: 'en', label: '英语' },
-                          { value: 'ja', label: '日语' },
-                          { value: 'ko', label: '韩语' },
-                          { value: 'yue', label: '粤语' },
-                        ]}
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="text-xs font-medium text-[var(--text-primary)] block">
-                        语音触发灵敏度
-                      </label>
-                      <ThemedSelect<VadSensitivity>
-                        value={settings.vad_sensitivity ?? 'high'}
-                        isLight={isLight}
-                        className="w-full py-2"
-                        onChange={(val) =>
-                          persistSettings({ ...settings, vad_sensitivity: val }, true)
-                        }
-                        options={[
-                          { value: 'high', label: '高灵敏度' },
-                          { value: 'standard', label: '标准均衡' },
-                          { value: 'noise_resistant', label: '强抗噪' },
-                        ]}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                    <div className="space-y-2">
-                      <div className="flex justify-between text-xs">
-                        <span className="text-[var(--text-secondary)]">字幕字号</span>
-                        <span className="font-mono text-[var(--text-muted)]">
-                          {settings.overlay.font_size} px
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={14}
-                        max={34}
-                        step={1}
-                        value={settings.overlay.font_size}
-                        onChange={(e) =>
-                          persistSettings({
-                            ...settings,
-                            overlay: { ...settings.overlay, font_size: Number(e.target.value) },
-                          })
-                        }
-                        className="w-full accent-[var(--ink)] cursor-pointer"
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex justify-between text-xs">
-                        <span className="text-[var(--text-secondary)]">字幕背景不透明度</span>
-                        <span className="font-mono text-[var(--text-muted)]">
-                          {Math.round(settings.overlay.bg_opacity * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={0.95}
-                        step={0.05}
-                        value={settings.overlay.bg_opacity}
-                        onChange={(e) =>
-                          persistSettings({
-                            ...settings,
-                            overlay: { ...settings.overlay, bg_opacity: Number(e.target.value) },
-                          })
-                        }
-                        className="w-full accent-[var(--ink)] cursor-pointer"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                    <div className="flex items-center justify-between rounded-xl px-3 py-2.5 bg-[var(--bg-subtle)]">
-                      <span className="text-xs text-[var(--text-primary)]">双语对照</span>
-                      <ToggleSwitch
-                        checked={settings.overlay.bilingual}
-                        onChange={(val) =>
-                          persistSettings({
-                            ...settings,
-                            overlay: { ...settings.overlay, bilingual: val },
-                          })
-                        }
-                      />
-                    </div>
-
-                    <div className="flex items-center justify-between rounded-xl px-3 py-2.5 bg-[var(--bg-subtle)]">
-                      <span className="text-xs text-[var(--text-primary)]">默认穿透</span>
-                      <ToggleSwitch
-                        checked={settings.overlay.click_through}
-                        onChange={(val) =>
-                          persistSettings({
-                            ...settings,
-                            overlay: { ...settings.overlay, click_through: val },
-                          })
-                        }
-                      />
-                    </div>
-
-                    <div className="flex items-center justify-between rounded-xl px-3 py-2.5 bg-[var(--bg-subtle)]">
-                      <span className="text-xs text-[var(--text-primary)]">电平指示</span>
-                      <ToggleSwitch
-                        checked={settings.overlay.show_audio_meter}
-                        onChange={(val) =>
-                          persistSettings({
-                            ...settings,
-                            overlay: { ...settings.overlay, show_audio_meter: val },
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  {/* 字幕外观即时预览 */}
-                  <div className="rounded-xl p-4 bg-[#131312] border border-[var(--border-hairline)] flex items-center justify-center">
-                    <div
-                      className="w-full max-w-lg rounded-xl px-4 py-2.5 text-center"
-                      style={{
-                        backgroundColor: `rgba(9, 9, 11, ${settings.overlay.bg_opacity.toFixed(2)})`,
-                      }}
-                    >
-                      {settings.overlay.bilingual && (
+                  {/* 3. 文件保存位置（截图 / 录屏 / 本地模型完全统一功能栏） */}
+                  <section className="w-full space-y-2.5">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      文件保存位置
+                    </h2>
+                    <div className="rounded-xl app-card divide-y divide-[var(--border-hairline)] overflow-hidden">
+                      {(
+                        [
+                          {
+                            kind: 'screenshots',
+                            label: '截图保存目录',
+                            path: mediaDirs ? mediaDirs[0] : '加载中…',
+                            isCustom: Boolean(settings.screenshots_dir),
+                          },
+                          {
+                            kind: 'recordings',
+                            label: '录屏保存目录',
+                            path: mediaDirs ? mediaDirs[1] : '加载中…',
+                            isCustom: Boolean(settings.recordings_dir),
+                          },
+                          {
+                            kind: 'models',
+                            label: '本地模型目录',
+                            path: modelsDir || '加载中…',
+                            isCustom: Boolean(settings.models_dir),
+                          },
+                        ] as const
+                      ).map((row) => (
                         <div
-                          className="text-white/70 subtitle-shadow"
+                          key={row.kind}
+                          className="px-4 py-3.5 flex items-center justify-between gap-4"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                              {row.label}
+                            </div>
+                            <div
+                              title={row.path}
+                              className="text-xs font-mono text-[var(--text-muted)] truncate mt-0.5"
+                            >
+                              {row.path}
+                            </div>
+                          </div>
+                          <div className="shrink-0 flex items-center gap-1.5">
+                            {row.isCustom && (
+                              <button
+                                type="button"
+                                onClick={() => handleResetSaveDir(row.kind)}
+                                aria-label={`恢复默认${row.label}`}
+                                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
+                                title="恢复默认目录"
+                              >
+                                <RotateCcw className="w-4 h-4" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handlePickSaveDir(row.kind)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium app-btn-subtle inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <FolderCog className="w-4 h-4" />
+                              更改
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                invoke('open_media_dir', { kind: row.kind }).catch(() => {})
+                              }
+                              aria-label={`打开${row.label}`}
+                              className="p-1.5 rounded-lg app-btn-subtle cursor-pointer"
+                              title="在文件资源管理器中打开"
+                            >
+                              <FolderOpen className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+
+                  {/* 4. 全局快捷键（点击键值胶囊直接录入自定义组合键） */}
+                  <section className="w-full space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          全局快捷键
+                        </h2>
+                        <span className="text-xs text-[var(--text-muted)]">
+                          点击按键区域即可自定义
+                        </span>
+                      </div>
+                      {hasCustomHotkeys && (
+                        <button
+                          type="button"
+                          onClick={handleResetHotkeys}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          恢复默认
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl app-card p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {HOTKEY_ITEMS.map((item) => {
+                        const isRecording = recordingHotkey === item.field;
+                        const value = settings.hotkeys[item.field] || DEFAULT_HOTKEYS[item.field];
+                        return (
+                          <div
+                            key={item.field}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--bg-subtle)] text-[13px]"
+                          >
+                            <span className="text-[var(--text-secondary)] truncate">
+                              {item.label}
+                            </span>
+                            <button
+                              type="button"
+                              data-hotkey-pill
+                              onClick={() => handleStartHotkeyRecording(item.field)}
+                              title={isRecording ? '按 Esc 取消录入' : '点击自定义快捷键'}
+                              className={`shrink-0 min-w-[76px] px-2.5 py-1 rounded-md font-mono tabular-nums text-xs text-center transition-all cursor-pointer ${
+                                isRecording
+                                  ? 'border bg-[var(--ink-soft)] border-[var(--ink)] ring-2 ring-[var(--ink-soft)] text-[var(--ink)]'
+                                  : 'app-kbd text-[var(--text-primary)] hover:border-[var(--ink)]'
+                              }`}
+                            >
+                              {isRecording ? hotkeyPreview || '请按键…' : value}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                </div>
+
+                {/* 右列：音频与字幕 / 自定义 AI 接口 / 轻量录屏 */}
+                <div className="space-y-5 min-w-0">
+                  {/* 5. 音频与悬浮字幕设置 */}
+                  <section className="w-full space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        音频与悬浮字幕
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={refreshDevices}
+                        aria-label="刷新音频设备"
+                        className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
+                        title="刷新音频设备"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="rounded-xl app-card p-4 space-y-5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                        <div className="space-y-2">
+                          <label className="text-xs font-medium text-[var(--text-primary)] block">
+                            捕获音频输出设备
+                          </label>
+                          <ThemedSelect<string>
+                            value={settings.audio_device_id ?? ''}
+                            isLight={isLight}
+                            className="w-full py-2"
+                            onChange={(val) =>
+                              persistSettings(
+                                { ...settings, audio_device_id: val || null },
+                                true,
+                              )
+                            }
+                            options={[
+                              { value: '', label: '系统默认播放设备' },
+                              ...devices.map((d) => ({
+                                value: d.id,
+                                label: `${d.name}${d.is_default ? '（默认）' : ''}`,
+                              })),
+                            ]}
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <label className="text-xs font-medium text-[var(--text-primary)] block">
+                            识别语种偏好
+                          </label>
+                          <ThemedSelect<string>
+                            value={settings.source_lang || 'auto'}
+                            isLight={isLight}
+                            className="w-full py-2"
+                            onChange={(val) =>
+                              persistSettings({ ...settings, source_lang: val }, true)
+                            }
+                            options={[
+                              { value: 'auto', label: '自动识别' },
+                              { value: 'en', label: '英语' },
+                              { value: 'ja', label: '日语' },
+                              { value: 'ko', label: '韩语' },
+                              { value: 'yue', label: '粤语' },
+                            ]}
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <label className="text-xs font-medium text-[var(--text-primary)] block">
+                            语音触发灵敏度
+                          </label>
+                          <ThemedSelect<VadSensitivity>
+                            value={settings.vad_sensitivity ?? 'high'}
+                            isLight={isLight}
+                            className="w-full py-2"
+                            onChange={(val) =>
+                              persistSettings({ ...settings, vad_sensitivity: val }, true)
+                            }
+                            options={[
+                              { value: 'high', label: '高灵敏度' },
+                              { value: 'standard', label: '标准均衡' },
+                              { value: 'noise_resistant', label: '强抗噪' },
+                            ]}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                        <div className="space-y-2">
+                          <div className="flex justify-between text-xs">
+                            <span className="text-[var(--text-secondary)]">字幕字号</span>
+                            <span className="font-mono tabular-nums text-[var(--text-muted)]">
+                              {settings.overlay.font_size} px
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={14}
+                            max={34}
+                            step={1}
+                            value={settings.overlay.font_size}
+                            onChange={(e) =>
+                              persistSettingsDebounced({
+                                ...settings,
+                                overlay: { ...settings.overlay, font_size: Number(e.target.value) },
+                              })
+                            }
+                            className="w-full accent-[var(--ink)] cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex justify-between text-xs">
+                            <span className="text-[var(--text-secondary)]">字幕背景不透明度</span>
+                            <span className="font-mono tabular-nums text-[var(--text-muted)]">
+                              {Math.round(settings.overlay.bg_opacity * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={0.95}
+                            step={0.05}
+                            value={settings.overlay.bg_opacity}
+                            onChange={(e) =>
+                              persistSettingsDebounced({
+                                ...settings,
+                                overlay: {
+                                  ...settings.overlay,
+                                  bg_opacity: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="w-full accent-[var(--ink)] cursor-pointer"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                        <div className="flex items-center justify-between rounded-lg px-3 py-2.5 bg-[var(--bg-subtle)]">
+                          <span className="text-xs text-[var(--text-primary)]">双语对照</span>
+                          <ToggleSwitch
+                            checked={settings.overlay.bilingual}
+                            onChange={(val) =>
+                              persistSettings({
+                                ...settings,
+                                overlay: { ...settings.overlay, bilingual: val },
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg px-3 py-2.5 bg-[var(--bg-subtle)]">
+                          <span className="text-xs text-[var(--text-primary)]">默认穿透</span>
+                          <ToggleSwitch
+                            checked={settings.overlay.click_through}
+                            onChange={(val) =>
+                              persistSettings({
+                                ...settings,
+                                overlay: { ...settings.overlay, click_through: val },
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg px-3 py-2.5 bg-[var(--bg-subtle)]">
+                          <span className="text-xs text-[var(--text-primary)]">电平指示</span>
+                          <ToggleSwitch
+                            checked={settings.overlay.show_audio_meter}
+                            onChange={(val) =>
+                              persistSettings({
+                                ...settings,
+                                overlay: { ...settings.overlay, show_audio_meter: val },
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {/* 字幕外观即时预览 */}
+                      <div className="rounded-lg p-4 bg-[#131312] border border-[var(--border-hairline)] flex items-center justify-center">
+                        <div
+                          className="w-full max-w-lg rounded-xl px-4 py-2.5 text-center"
                           style={{
-                            fontSize: `${Math.max(12, Math.round(settings.overlay.font_size * 0.72))}px`,
+                            backgroundColor: `rgba(9, 9, 11, ${settings.overlay.bg_opacity.toFixed(2)})`,
                           }}
                         >
-                          Real-time local subtitle preview.
+                          {settings.overlay.bilingual && (
+                            <div
+                              className="text-white/70 subtitle-shadow"
+                              style={{
+                                fontSize: `${Math.max(12, Math.round(settings.overlay.font_size * 0.72))}px`,
+                              }}
+                            >
+                              Real-time local subtitle preview.
+                            </div>
+                          )}
+                          <div
+                            className="text-white font-semibold subtitle-shadow mt-0.5"
+                            style={{ fontSize: `${settings.overlay.font_size}px` }}
+                          >
+                            实时字幕外观预览
+                          </div>
                         </div>
-                      )}
-                      <div
-                        className="text-white font-semibold subtitle-shadow mt-0.5"
-                        style={{ fontSize: `${settings.overlay.font_size}px` }}
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* 6. 自定义 AI 翻译接口 */}
+                  <section data-scroll-target="custom_api" className="w-full space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        自定义 AI 翻译接口
+                      </h2>
+                      <button
+                        type="button"
+                        disabled={Boolean(testingTrans)}
+                        onClick={() => handleTestTranslator('custom_api')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium app-btn-subtle disabled:opacity-50 cursor-pointer"
                       >
-                        实时字幕外观预览
-                      </div>
+                        {testingTrans === 'custom_api' && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        )}
+                        测试连接
+                      </button>
                     </div>
-                  </div>
-                </div>
-              </section>
-
-              {/* 4. 自定义 AI 翻译接口 */}
-              <section data-scroll-target="custom_api" className="w-full space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    自定义 AI 翻译接口
-                  </h2>
-                  <button
-                    type="button"
-                    disabled={Boolean(testingTrans)}
-                    onClick={() => handleTestTranslator('custom_api')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium app-btn-subtle disabled:opacity-50 cursor-pointer"
-                  >
-                    {testingTrans === 'custom_api' && (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    )}
-                    测试连接
-                  </button>
-                </div>
-                <div
-                  className={`rounded-2xl app-card p-4 ${
-                    highlightedTargets.includes('custom_api') ? 'app-attention-flash' : ''
-                  }`}
-                >
-                  {renderCustomApiForm()}
-                </div>
-              </section>
-
-              {/* 5. 轻量录屏参数设置 */}
-              <section className="w-full space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  轻量录屏
-                </h2>
-                {(() => {
-                  const recCfg: RecorderSettingsConfig = {
-                    ...DEFAULT_RECORDER,
-                    ...(settings.recorder ?? {}),
-                  };
-                  const updateRecorder = (patch: Partial<RecorderSettingsConfig>) =>
-                    persistSettings({
-                      ...settings,
-                      recorder: { ...recCfg, ...patch },
-                    });
-
-                  return (
-                    <div className="rounded-2xl app-card p-4 space-y-4">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-[var(--text-secondary)] block">
-                            输出分辨率
-                          </label>
-                          <ThemedSelect<RecorderResolution>
-                            value={recCfg.resolution}
-                            isLight={isLight}
-                            className="w-full py-2"
-                            onChange={(val) => updateRecorder({ resolution: val })}
-                            options={[
-                              { value: 'original', label: '原画质' },
-                              { value: '1080p', label: '1080p' },
-                              { value: '720p', label: '720p' },
-                            ]}
-                          />
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-[var(--text-secondary)] block">
-                            MP4 帧率
-                          </label>
-                          <ThemedSelect<number>
-                            value={recCfg.mp4_fps}
-                            isLight={isLight}
-                            className="w-full py-2"
-                            onChange={(val) => updateRecorder({ mp4_fps: val })}
-                            options={[
-                              { value: 24, label: '24 FPS' },
-                              { value: 30, label: '30 FPS' },
-                              { value: 60, label: '60 FPS' },
-                            ]}
-                          />
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-[var(--text-secondary)] block">
-                            MP4 视频码率
-                          </label>
-                          <ThemedSelect<number>
-                            value={recCfg.mp4_bitrate_mbps}
-                            isLight={isLight}
-                            className="w-full py-2"
-                            onChange={(val) => updateRecorder({ mp4_bitrate_mbps: val })}
-                            options={[
-                              { value: 0, label: '自动' },
-                              { value: 2, label: '2 Mbps' },
-                              { value: 4, label: '4 Mbps' },
-                              { value: 8, label: '8 Mbps' },
-                              { value: 12, label: '12 Mbps' },
-                              { value: 20, label: '20 Mbps' },
-                            ]}
-                          />
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-[var(--text-secondary)] block">
-                            默认录制格式
-                          </label>
-                          <ThemedSelect<RecordingFormat>
-                            value={recCfg.default_format}
-                            isLight={isLight}
-                            className="w-full py-2"
-                            onChange={(val) => updateRecorder({ default_format: val })}
-                            options={[
-                              { value: 'mp4', label: 'MP4' },
-                              { value: 'gif', label: 'GIF' },
-                            ]}
-                          />
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-[var(--text-secondary)] block">
-                            GIF 帧率
-                          </label>
-                          <ThemedSelect<number>
-                            value={recCfg.gif_fps}
-                            isLight={isLight}
-                            className="w-full py-2"
-                            onChange={(val) => updateRecorder({ gif_fps: val })}
-                            options={[
-                              { value: 8, label: '8 FPS' },
-                              { value: 10, label: '10 FPS' },
-                              { value: 12, label: '12 FPS' },
-                              { value: 15, label: '15 FPS' },
-                              { value: 20, label: '20 FPS' },
-                            ]}
-                          />
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-[var(--text-secondary)] block">
-                            GIF 最大宽度
-                          </label>
-                          <ThemedSelect<number>
-                            value={recCfg.gif_max_width}
-                            isLight={isLight}
-                            className="w-full py-2"
-                            onChange={(val) => updateRecorder({ gif_max_width: val })}
-                            options={[
-                              { value: 640, label: '640 px' },
-                              { value: 800, label: '800 px' },
-                              { value: 960, label: '960 px' },
-                              { value: 1280, label: '1280 px' },
-                              { value: 0, label: '不缩放' },
-                            ]}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                        <div className="flex items-center justify-between rounded-xl px-3 py-2.5 bg-[var(--bg-subtle)]">
-                          <span className="text-xs text-[var(--text-primary)]">录制系统声音</span>
-                          <ToggleSwitch
-                            checked={recCfg.record_audio}
-                            onChange={(val) => updateRecorder({ record_audio: val })}
-                          />
-                        </div>
-
-                        <div className="flex items-center justify-between rounded-xl px-3 py-2.5 bg-[var(--bg-subtle)]">
-                          <span className="text-xs text-[var(--text-primary)]">录制鼠标光标</span>
-                          <ToggleSwitch
-                            checked={recCfg.show_cursor}
-                            onChange={(val) => updateRecorder({ show_cursor: val })}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
-              </section>
-
-              {/* 5. 全局快捷键（点击键值胶囊直接录入自定义组合键） */}
-              <section className="w-full space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      全局快捷键
-                    </h2>
-                    <span className="text-xs text-[var(--text-muted)]">
-                      点击按键区域即可自定义
-                    </span>
-                  </div>
-                  {hasCustomHotkeys && (
-                    <button
-                      type="button"
-                      onClick={handleResetHotkeys}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition"
+                    <div
+                      className={`rounded-xl app-card p-4 ${
+                        highlightedTargets.includes('custom_api') ? 'app-attention-flash' : ''
+                      }`}
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      恢复默认
-                    </button>
-                  )}
-                </div>
+                      {renderCustomApiForm()}
+                    </div>
+                  </section>
 
-                <div className="rounded-2xl app-card p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {HOTKEY_ITEMS.map((item) => {
-                    const isRecording = recordingHotkey === item.field;
-                    const value = settings.hotkeys[item.field] || DEFAULT_HOTKEYS[item.field];
-                    return (
-                      <div
-                        key={item.field}
-                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-subtle)] text-[13px]"
-                      >
-                        <span className="text-[var(--text-secondary)] truncate">{item.label}</span>
-                        <button
-                          type="button"
-                          data-hotkey-pill
-                          onClick={() => handleStartHotkeyRecording(item.field)}
-                          title={isRecording ? '按 Esc 取消录入' : '点击自定义快捷键'}
-                          className={`shrink-0 min-w-[76px] px-2.5 py-1 rounded-lg font-mono text-xs text-center transition-all cursor-pointer ${
-                            isRecording
-                              ? 'border bg-[var(--ink-soft)] border-[var(--ink-border)] ring-2 ring-[var(--ink-soft)] text-[var(--ink)]'
-                              : 'app-kbd text-[var(--text-primary)] hover:border-[var(--ink-border)]'
-                          }`}
-                        >
-                          {isRecording ? hotkeyPreview || '请按键…' : value}
-                        </button>
-                      </div>
-                    );
-                  })}
+                  {/* 7. 轻量录屏参数设置 */}
+                  <section className="w-full space-y-2.5">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      轻量录屏
+                    </h2>
+                    {(() => {
+                      const recCfg: RecorderSettingsConfig = {
+                        ...DEFAULT_RECORDER,
+                        ...(settings.recorder ?? {}),
+                      };
+                      const updateRecorder = (patch: Partial<RecorderSettingsConfig>) =>
+                        persistSettings({
+                          ...settings,
+                          recorder: { ...recCfg, ...patch },
+                        });
+
+                      return (
+                        <div className="rounded-xl app-card p-4 space-y-4">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                            <div className="space-y-1.5">
+                              <label className="text-xs font-medium text-[var(--text-secondary)] block">
+                                输出分辨率
+                              </label>
+                              <ThemedSelect<RecorderResolution>
+                                value={recCfg.resolution}
+                                isLight={isLight}
+                                className="w-full py-2"
+                                onChange={(val) => updateRecorder({ resolution: val })}
+                                options={[
+                                  { value: 'original', label: '原画质' },
+                                  { value: '1080p', label: '1080p' },
+                                  { value: '720p', label: '720p' },
+                                ]}
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label className="text-xs font-medium text-[var(--text-secondary)] block">
+                                MP4 帧率
+                              </label>
+                              <ThemedSelect<number>
+                                value={recCfg.mp4_fps}
+                                isLight={isLight}
+                                className="w-full py-2"
+                                onChange={(val) => updateRecorder({ mp4_fps: val })}
+                                options={[
+                                  { value: 24, label: '24 FPS' },
+                                  { value: 30, label: '30 FPS' },
+                                  { value: 60, label: '60 FPS' },
+                                ]}
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label className="text-xs font-medium text-[var(--text-secondary)] block">
+                                MP4 视频码率
+                              </label>
+                              <ThemedSelect<number>
+                                value={recCfg.mp4_bitrate_mbps}
+                                isLight={isLight}
+                                className="w-full py-2"
+                                onChange={(val) => updateRecorder({ mp4_bitrate_mbps: val })}
+                                options={[
+                                  { value: 0, label: '自动' },
+                                  { value: 2, label: '2 Mbps' },
+                                  { value: 4, label: '4 Mbps' },
+                                  { value: 8, label: '8 Mbps' },
+                                  { value: 12, label: '12 Mbps' },
+                                  { value: 20, label: '20 Mbps' },
+                                ]}
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label className="text-xs font-medium text-[var(--text-secondary)] block">
+                                默认录制格式
+                              </label>
+                              <ThemedSelect<RecordingFormat>
+                                value={recCfg.default_format}
+                                isLight={isLight}
+                                className="w-full py-2"
+                                onChange={(val) => updateRecorder({ default_format: val })}
+                                options={[
+                                  { value: 'mp4', label: 'MP4' },
+                                  { value: 'gif', label: 'GIF' },
+                                ]}
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label className="text-xs font-medium text-[var(--text-secondary)] block">
+                                GIF 帧率
+                              </label>
+                              <ThemedSelect<number>
+                                value={recCfg.gif_fps}
+                                isLight={isLight}
+                                className="w-full py-2"
+                                onChange={(val) => updateRecorder({ gif_fps: val })}
+                                options={[
+                                  { value: 8, label: '8 FPS' },
+                                  { value: 10, label: '10 FPS' },
+                                  { value: 12, label: '12 FPS' },
+                                  { value: 15, label: '15 FPS' },
+                                  { value: 20, label: '20 FPS' },
+                                ]}
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label className="text-xs font-medium text-[var(--text-secondary)] block">
+                                GIF 最大宽度
+                              </label>
+                              <ThemedSelect<number>
+                                value={recCfg.gif_max_width}
+                                isLight={isLight}
+                                className="w-full py-2"
+                                onChange={(val) => updateRecorder({ gif_max_width: val })}
+                                options={[
+                                  { value: 640, label: '640 px' },
+                                  { value: 800, label: '800 px' },
+                                  { value: 960, label: '960 px' },
+                                  { value: 1280, label: '1280 px' },
+                                  { value: 0, label: '不缩放' },
+                                ]}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                            <div className="flex items-center justify-between rounded-lg px-3 py-2.5 bg-[var(--bg-subtle)]">
+                              <span className="text-xs text-[var(--text-primary)]">录制系统声音</span>
+                              <ToggleSwitch
+                                checked={recCfg.record_audio}
+                                onChange={(val) => updateRecorder({ record_audio: val })}
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-between rounded-lg px-3 py-2.5 bg-[var(--bg-subtle)]">
+                              <span className="text-xs text-[var(--text-primary)]">录制鼠标光标</span>
+                              <ToggleSwitch
+                                checked={recCfg.show_cursor}
+                                onChange={(val) => updateRecorder({ show_cursor: val })}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </section>
                 </div>
-              </section>
-            </MasonryLayout>
+              </div>
+            </div>
           )}
         </main>
       </div>

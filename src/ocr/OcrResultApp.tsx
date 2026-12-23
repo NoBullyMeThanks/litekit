@@ -2,13 +2,24 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Check, Copy, GripHorizontal, Loader2, ScanText, X } from 'lucide-react';
+import { AlertCircle, Check, Copy, GripHorizontal, Loader2, ScanText, X } from 'lucide-react';
 import type { AppSettings, OcrResultPayload, ThemeMode } from '../shared/types';
+
+function getInitialThemeFromUrl(): ThemeMode {
+  try {
+    const t = new URLSearchParams(window.location.search).get('theme');
+    if (t === 'light' || t === 'dark') {
+      document.documentElement.setAttribute('data-theme', t);
+      return t;
+    }
+  } catch {}
+  return 'light';
+}
 
 export function OcrResultApp() {
   const [data, setData] = useState<OcrResultPayload | null>(null);
   const [copiedKey, setCopiedKey] = useState<'trans' | 'src' | null>(null);
-  const [theme, setTheme] = useState<ThemeMode>('light');
+  const [theme, setTheme] = useState<ThemeMode>(getInitialThemeFromUrl);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -82,7 +93,7 @@ export function OcrResultApp() {
               OCR 翻译
             </span>
             {data?.status === 'done' && data.elapsed_ms > 0 && (
-              <span className="text-[10px] font-mono shrink-0 text-[var(--text-muted)]">
+              <span className="text-[10px] font-mono tabular-nums shrink-0 text-[var(--text-muted)]">
                 {data.elapsed_ms} ms
               </span>
             )}
@@ -117,8 +128,19 @@ export function OcrResultApp() {
           ) : (
             <>
               {data.error && !hasSource && (
-                <div className="h-full flex items-center justify-center text-xs text-center px-4 text-[var(--text-secondary)]">
-                  ⚠ {data.error}
+                <div className="h-full flex flex-col items-center justify-center gap-2.5 px-3 text-center">
+                  <div className="w-full rounded-lg px-3 py-2.5 app-error-banner text-xs inline-flex items-start justify-center gap-2 text-left">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="break-words">{data.error}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleReselect}
+                    className="px-3 py-1 rounded-lg text-xs font-medium app-btn-subtle inline-flex items-center gap-1.5 cursor-pointer select-none"
+                  >
+                    <ScanText className="w-3.5 h-3.5" />
+                    重新框选
+                  </button>
                 </div>
               )}
 
@@ -196,7 +218,10 @@ export function OcrResultApp() {
               )}
 
               {data.error && hasSource && (
-                <div className="text-[11px] text-[var(--text-primary)] pt-1">⚠ {data.error}</div>
+                <div className="rounded-lg px-2.5 py-2 app-error-banner text-[11px] flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span className="break-words">{data.error}</span>
+                </div>
               )}
             </>
           )}

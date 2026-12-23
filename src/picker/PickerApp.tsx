@@ -301,8 +301,10 @@ export function PickerApp() {
                 style={{ backgroundColor: hex }}
               />
               <div className="min-w-0">
-                <div className="text-[13px] font-mono font-semibold tracking-wide">{hex}</div>
-                <div className="text-[11px] font-mono text-zinc-300">
+                <div className="text-[13px] font-mono tabular-nums font-semibold tracking-wide">
+                  {hex}
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-zinc-300">
                   RGB({rgb.r}, {rgb.g}, {rgb.b})
                 </div>
               </div>

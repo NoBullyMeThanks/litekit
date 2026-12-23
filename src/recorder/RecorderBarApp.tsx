@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  AlertCircle,
   Check,
   Copy,
   FolderOpen,
@@ -14,6 +15,17 @@ import {
   X,
 } from 'lucide-react';
 import type { AppSettings, RecorderStatusEvent, ThemeMode } from '../shared/types';
+
+function getInitialThemeFromUrl(): ThemeMode {
+  try {
+    const t = new URLSearchParams(window.location.search).get('theme');
+    if (t === 'light' || t === 'dark') {
+      document.documentElement.setAttribute('data-theme', t);
+      return t;
+    }
+  } catch {}
+  return 'light';
+}
 
 function formatTimer(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -31,7 +43,7 @@ export function RecorderBarApp() {
     error: null,
   });
   const [copied, setCopied] = useState(false);
-  const [theme, setTheme] = useState<ThemeMode>('light');
+  const [theme, setTheme] = useState<ThemeMode>(getInitialThemeFromUrl);
 
   useEffect(() => {
     invoke<AppSettings>('get_settings')
@@ -202,12 +214,14 @@ export function RecorderBarApp() {
 
         {status.state === 'error' && (
           <>
-            <span className="text-[11px] text-[var(--text-primary)] truncate">⚠ {status.error || '录屏失败'}</span>
+            <span className="inline-flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--danger)] font-medium">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{status.error || '录屏失败'}</span>
+            </span>
             <button
               onClick={() => invoke('close_recorder_bar').catch(() => {})}
-              className={`p-1 rounded-full cursor-pointer shrink-0 ${
-                'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
-              }`}
+              aria-label="关闭"
+              className="p-1 rounded-full cursor-pointer shrink-0 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
             >
               <X className="w-3.5 h-3.5" />
             </button>

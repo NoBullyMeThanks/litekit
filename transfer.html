@@ -4,8 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>LiteKit 文件互传</title>
+    <script>
+      (function () {
+        try {
+          var t = new URLSearchParams(window.location.search).get('theme');
+          var theme = t === 'dark' ? 'dark' : 'light';
+          var bg = theme === 'light' ? '#fafaf9' : '#0a0a09';
+          document.documentElement.setAttribute('data-theme', theme);
+          document.documentElement.style.backgroundColor = bg;
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body>
+  <body class="overflow-hidden">
     <div id="root"></div>
     <script type="module" src="/src/transfer/main.tsx"></script>
   </body>

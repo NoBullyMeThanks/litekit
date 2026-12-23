@@ -8,15 +8,15 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
-@container (min-width:490px) {
+@container (min-width:460px) {
   .tool-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
-@container (min-width:590px) {
+@container (min-width:680px) {
   .tool-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: clamp(10px, 1.5cqw, 17px);
+    gap: clamp(12px, 1.5cqw, 16px);
   }
 }
 .tool-grid .tile {
@@ -39,7 +39,9 @@
 .tool-grid kbd {
   font:
     12px 'Segoe UI',
+    'Microsoft YaHei UI',
     sans-serif;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   max-width: 75%;
   overflow: hidden;
@@ -56,14 +58,14 @@
   transform: translate3d(0, 0, 0);
   will-change: transform;
   transition:
-    transform 0.2s,
-    box-shadow 0.2s,
-    border-color 0.2s,
-    scale 0.2s;
-  border-radius: 20px;
+    transform 160ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 160ms ease,
+    border-color 160ms ease,
+    scale 120ms ease;
+  border-radius: var(--radius-lg, 16px);
   position: relative;
   overflow: hidden;
-  height: clamp(170px, 25vh, 234px);
+  height: clamp(170px, 25vh, 224px);
   display: block;
   text-align: left;
   isolation: isolate;
@@ -78,10 +80,10 @@
 }
 .tool-grid .tile:hover {
   overflow: visible;
-  background: var(--bg-card);
-  transform: translate3d(0, -3px, 0);
-  box-shadow: 0 10px 25px #0001;
-  border-color: #8886;
+  background: var(--bg-card-hover);
+  transform: translate3d(0, -2px, 0);
+  box-shadow: var(--shadow-card-hover);
+  border-color: var(--border-strong);
 }
 .tool-grid .top {
   display: flex;
@@ -194,8 +196,10 @@
   padding: 13px 15px;
   color: white;
   font:
-    16px Consolas,
+    16px 'Cascadia Mono',
+    Consolas,
     monospace;
+  font-variant-numeric: tabular-nums;
   background: #000;
   border-radius: 15px;
   border: 1px solid #ffffff36;

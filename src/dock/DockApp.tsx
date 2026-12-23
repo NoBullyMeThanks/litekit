@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  ArrowLeftRight,
   AudioLines,
   BookOpen,
   Camera,
@@ -201,14 +202,13 @@ export function DockApp() {
   const iconBtnBase =
     'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle-hover)]';
 
-  const btnMotion = isVertical
-    ? 'transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 active:duration-75'
-    : 'transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 hover:-translate-y-[1px] active:scale-90 active:translate-y-0 active:duration-75';
+  const btnMotion =
+    'transition-colors duration-150 ease-[cubic-bezier(0.2,0,0,1)] active:scale-95 active:duration-75';
 
-  const toolBtnLayout = `group w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${btnMotion}`;
-  const ctrlBtnLayout = `group w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${btnMotion}`;
+  const toolBtnLayout = `group w-7 h-7 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${btnMotion}`;
+  const ctrlBtnLayout = `group w-7 h-7 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${btnMotion}`;
   const iconMotion =
-    'shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-110 group-active:scale-95';
+    'shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.2,0,0,1)] group-active:scale-95';
 
   const previewIndicatorClass = (() => {
     switch (previewEdge) {
@@ -334,7 +334,7 @@ export function DockApp() {
               clickedBtn === 'screenshot' ? 'dock-icon-pop' : ''
             }`}
           >
-            <Camera className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
+            <Camera className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
           </button>
 
           <button
@@ -351,7 +351,7 @@ export function DockApp() {
               clickedBtn === 'note' ? 'dock-icon-pop' : ''
             }`}
           >
-            <StickyNote className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
+            <StickyNote className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
           </button>
 
           <button
@@ -368,7 +368,7 @@ export function DockApp() {
               clickedBtn === 'dict' ? 'dock-icon-pop' : ''
             }`}
           >
-            <BookOpen className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
+            <BookOpen className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
           </button>
 
           <button
@@ -387,9 +387,9 @@ export function DockApp() {
             } ${clickedBtn === 'subtitle' ? 'dock-icon-pop' : ''}`}
           >
             {startingSub ? (
-              <Loader2 className="w-[18px] h-[18px] shrink-0 animate-spin" strokeWidth={1.85} />
+              <Loader2 className="w-4 h-4 shrink-0 animate-spin" strokeWidth={1.85} />
             ) : (
-              <AudioLines className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
+              <AudioLines className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
             )}
           </button>
 
@@ -414,7 +414,7 @@ export function DockApp() {
             } ${clickedBtn === 'recorder' ? 'dock-icon-pop' : ''}`}
           >
             <Video
-              className={`w-[18px] h-[18px] ${iconMotion} ${isRecording ? 'animate-pulse' : ''}`}
+              className={`w-4 h-4 ${iconMotion} ${isRecording ? 'animate-pulse' : ''}`}
               strokeWidth={1.85}
             />
           </button>
@@ -433,7 +433,24 @@ export function DockApp() {
               clickedBtn === 'picker' ? 'dock-icon-pop' : ''
             }`}
           >
-            <Pipette className={`w-[18px] h-[18px] ${iconMotion}`} strokeWidth={1.85} />
+            <Pipette className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
+          </button>
+
+          <button
+            type="button"
+            aria-label="文件互传"
+            onClick={() => {
+              triggerClickPop('transfer');
+              invoke('open_transfer_window').catch((err) =>
+                invoke('show_toast', { kind: 'err', message: String(err) }).catch(() => {}),
+              );
+            }}
+            title="文件互传（扫码收发原文件）"
+            className={`${toolBtnLayout} ${btnBase} ${
+              clickedBtn === 'transfer' ? 'dock-icon-pop' : ''
+            }`}
+          >
+            <ArrowLeftRight className={`w-4 h-4 ${iconMotion}`} strokeWidth={1.85} />
           </button>
         </div>
 

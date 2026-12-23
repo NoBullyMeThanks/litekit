@@ -31,6 +31,18 @@
 
 ---
 
+## Windows 安装包
+
+在项目根目录运行 `pnpm tauri build --bundles nsis`。打包前会检查项目和构建目录的 Windows 完整性级别，完成后会复查项目、主程序和 NSIS 安装包。检查失败时命令返回非零退出码，请勿分发该次构建。
+
+如果检测到低完整性，请先检查工作区和上级目录的权限来源。发布时建议将安装包复制到工作区之外，并对副本再次运行以下检查，避免后续工作区权限变更影响交付文件。
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\check-integrity.ps1 "安装包的完整路径"
+```
+
+直接调用 `cargo tauri` 或 `pnpm exec tauri` 会绕过项目的检查脚本。
+
 ## 开源协议
 
 本项目基于 [MIT License](./LICENSE) 开源，你可以自由使用、修改和分发。
