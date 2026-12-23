@@ -451,6 +451,120 @@ pub fn save_window_state_to_disk(app: &AppHandle, state: &WindowStateStore) -> R
     atomic_write_string(&path, &content)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HotkeySlot {
+    ToggleSubtitle,
+    ToggleClickThrough,
+    Screenshot,
+    Recorder,
+    Dictionary,
+    Note,
+    ColorPicker,
+}
+
+fn hotkey_used_by_other(hotkeys: &HotkeyConfig, slot: HotkeySlot, candidate: &str) -> bool {
+    let entries = [
+        (HotkeySlot::ToggleSubtitle, hotkeys.toggle_subtitle.trim()),
+        (
+            HotkeySlot::ToggleClickThrough,
+            hotkeys.toggle_click_through.trim(),
+        ),
+        (HotkeySlot::Screenshot, hotkeys.screenshot.trim()),
+        (HotkeySlot::Recorder, hotkeys.recorder.trim()),
+        (HotkeySlot::Dictionary, hotkeys.dictionary.trim()),
+        (HotkeySlot::Note, hotkeys.note.trim()),
+        (HotkeySlot::ColorPicker, hotkeys.color_picker.trim()),
+    ];
+    entries
+        .into_iter()
+        .any(|(entry_slot, key)| entry_slot != slot && key.eq_ignore_ascii_case(candidate))
+}
+
+fn migrate_hotkeys(s: &mut AppSettings) -> bool {
+    let mut dirty = false;
+
+    // Alt+R 与 NVIDIA / AMD 显卡性能统计热键冲突，自动迁移至新的默认录屏快捷键
+    if s.hotkeys.recorder.eq_ignore_ascii_case("Alt+R") {
+        let target = default_recorder_hotkey();
+        if !hotkey_used_by_other(&s.hotkeys, HotkeySlot::Recorder, &target) {
+            s.hotkeys.recorder = target;
+            dirty = true;
+        }
+    }
+
+    // 旧版 Alt+S/A/D/N/V 直接迁移至当前默认顺序（截图1 / 便签2 / 词典3 / 字幕4 / 录屏5），
+    // 避免先经过旧中间态（截图=Alt+2）时与缺失 note 字段补出的默认 Alt+2 发生冲突。
+    if !s.hotkeys_migrated_v5 {
+        let legacy = [
+            (HotkeySlot::ToggleSubtitle, "Alt+S", "Alt+4"),
+            (HotkeySlot::Screenshot, "Alt+A", "Alt+1"),
+            (HotkeySlot::Dictionary, "Alt+D", "Alt+3"),
+            (HotkeySlot::Note, "Alt+N", "Alt+2"),
+            (HotkeySlot::Recorder, "Alt+V", "Alt+5"),
+        ];
+        for (slot, old, new) in legacy {
+            let current = match slot {
+                HotkeySlot::ToggleSubtitle => &s.hotkeys.toggle_subtitle,
+                HotkeySlot::Screenshot => &s.hotkeys.screenshot,
+                HotkeySlot::Dictionary => &s.hotkeys.dictionary,
+                HotkeySlot::Note => &s.hotkeys.note,
+                HotkeySlot::Recorder => &s.hotkeys.recorder,
+                HotkeySlot::ToggleClickThrough | HotkeySlot::ColorPicker => continue,
+            };
+            if current.eq_ignore_ascii_case(old)
+                && !hotkey_used_by_other(&s.hotkeys, slot, new)
+            {
+                match slot {
+                    HotkeySlot::ToggleSubtitle => s.hotkeys.toggle_subtitle = new.into(),
+                    HotkeySlot::Screenshot => s.hotkeys.screenshot = new.into(),
+                    HotkeySlot::Dictionary => s.hotkeys.dictionary = new.into(),
+                    HotkeySlot::Note => s.hotkeys.note = new.into(),
+                    HotkeySlot::Recorder => s.hotkeys.recorder = new.into(),
+                    HotkeySlot::ToggleClickThrough | HotkeySlot::ColorPicker => {}
+                }
+            }
+        }
+        s.hotkeys_migrated_v5 = true;
+        dirty = true;
+    }
+
+    // 工具箱快捷键顺序调整为 截图/便签/词典/字幕/录屏 = Alt+1~5：
+    // 仅当五项仍全部保持上一版默认（字幕1/截图2/词典3/便签4/录屏5）时整体重排，自定义过的完全不动
+    if !s.hotkeys_migrated_v7 {
+        let untouched = s.hotkeys.toggle_subtitle.eq_ignore_ascii_case("Alt+1")
+            && s.hotkeys.screenshot.eq_ignore_ascii_case("Alt+2")
+            && s.hotkeys.dictionary.eq_ignore_ascii_case("Alt+3")
+            && s.hotkeys.note.eq_ignore_ascii_case("Alt+4")
+            && s.hotkeys.recorder.eq_ignore_ascii_case("Alt+5");
+        if untouched {
+            s.hotkeys.toggle_subtitle = "Alt+4".into();
+            s.hotkeys.screenshot = "Alt+1".into();
+            s.hotkeys.note = "Alt+2".into();
+        }
+        s.hotkeys_migrated_v7 = true;
+        dirty = true;
+    }
+
+    // 自愈历史迁移缺陷：此前从 1.0/1.1 或 com.litesub.toolbox 升级时，
+    // 缺失的 note 字段被补成 Alt+2 且旧 v5 迁移把 screenshot 写成 Alt+2、toggle_subtitle 写成 Alt+1，
+    // 导致 v7 跳过并将冲突配置落盘。设置页本身禁止保存重复快捷键，遇到该状态时自动修复。
+    if s.hotkeys.screenshot.eq_ignore_ascii_case("Alt+2")
+        && s.hotkeys.note.eq_ignore_ascii_case("Alt+2")
+    {
+        if s.hotkeys.toggle_subtitle.eq_ignore_ascii_case("Alt+1")
+            && !hotkey_used_by_other(&s.hotkeys, HotkeySlot::ToggleSubtitle, "Alt+4")
+        {
+            s.hotkeys.toggle_subtitle = "Alt+4".into();
+        }
+        if !hotkey_used_by_other(&s.hotkeys, HotkeySlot::Screenshot, "Alt+1") {
+            s.hotkeys.screenshot = "Alt+1".into();
+        }
+        dirty = true;
+    }
+
+    dirty
+}
+
 pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
     let Ok(path) = settings_file_path(app) else {
         return AppSettings::default();
@@ -486,11 +600,6 @@ pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
                 }
             };
             let mut dirty = false;
-            // Alt+R 与 NVIDIA / AMD 显卡性能统计热键冲突，自动迁移至新的默认录屏快捷键
-            if s.hotkeys.recorder.eq_ignore_ascii_case("Alt+R") {
-                s.hotkeys.recorder = default_recorder_hotkey();
-                dirty = true;
-            }
             // 首次升级至轻量架构时，默认将翻译切为免安装的「极速在线翻译」（立即砍掉 1.1GB 本地 LLM 独显发热）；
             // 若已下载 SenseVoice 则同步切为纯 CPU 识别，后续完全尊重用户手动切换。
             if !s.lightweight_migrated_v3 {
@@ -510,43 +619,13 @@ pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
                 s.custom_api_cleared_v4 = true;
                 dirty = true;
             }
-            // 旧版 Alt+S/A/D/N/V 迁移为 Alt+1~5（上一版默认顺序，后续由 v7 统一重排为工具箱新顺序）
-            if !s.hotkeys_migrated_v5 {
-                let legacy = [
-                    (&mut s.hotkeys.toggle_subtitle, "Alt+S", "Alt+1"),
-                    (&mut s.hotkeys.screenshot, "Alt+A", "Alt+2"),
-                    (&mut s.hotkeys.dictionary, "Alt+D", "Alt+3"),
-                    (&mut s.hotkeys.note, "Alt+N", "Alt+4"),
-                    (&mut s.hotkeys.recorder, "Alt+V", "Alt+5"),
-                ];
-                for (slot, old, new) in legacy {
-                    if slot.eq_ignore_ascii_case(old) {
-                        *slot = new.into();
-                    }
-                }
-                s.hotkeys_migrated_v5 = true;
-                dirty = true;
-            }
             // 2.0 黑白视觉改版：老用户首次升级时切到浅色主题，之后完全尊重手动切换
             if !s.mono_theme_migrated_v6 {
                 s.theme = ThemeMode::Light;
                 s.mono_theme_migrated_v6 = true;
                 dirty = true;
             }
-            // 工具箱快捷键顺序调整为 截图/便签/词典/字幕/录屏 = Alt+1~5：
-            // 仅当五项仍全部保持上一版默认（字幕1/截图2/词典3/便签4/录屏5）时整体重排，自定义过的完全不动
-            if !s.hotkeys_migrated_v7 {
-                let untouched = s.hotkeys.toggle_subtitle.eq_ignore_ascii_case("Alt+1")
-                    && s.hotkeys.screenshot.eq_ignore_ascii_case("Alt+2")
-                    && s.hotkeys.dictionary.eq_ignore_ascii_case("Alt+3")
-                    && s.hotkeys.note.eq_ignore_ascii_case("Alt+4")
-                    && s.hotkeys.recorder.eq_ignore_ascii_case("Alt+5");
-                if untouched {
-                    s.hotkeys.toggle_subtitle = "Alt+4".into();
-                    s.hotkeys.screenshot = "Alt+1".into();
-                    s.hotkeys.note = "Alt+2".into();
-                }
-                s.hotkeys_migrated_v7 = true;
+            if migrate_hotkeys(&mut s) {
                 dirty = true;
             }
             if dirty {
@@ -669,5 +748,104 @@ mod tests {
         let raw = serde_json::to_string(&state).unwrap();
         let parsed: WindowStateStore = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed, state);
+    }
+
+    #[test]
+    fn migrate_legacy_pre_note_config_without_alt2_conflict() {
+        // 模拟 LiteKit 1.0/1.1 或 com.litesub.toolbox 的旧配置：缺少 note / color_picker 及迁移标记
+        let raw = r#"{
+            "audio_device_id": null,
+            "hotkeys": {
+                "toggle_subtitle": "Alt+S",
+                "toggle_click_through": "Alt+L",
+                "screenshot": "Alt+A",
+                "recorder": "Alt+V",
+                "dictionary": "Alt+D"
+            }
+        }"#;
+        let mut s: AppSettings = serde_json::from_str(raw).unwrap();
+        assert!(migrate_hotkeys(&mut s));
+        assert_eq!(s.hotkeys.screenshot, "Alt+1");
+        assert_eq!(s.hotkeys.note, "Alt+2");
+        assert_eq!(s.hotkeys.dictionary, "Alt+3");
+        assert_eq!(s.hotkeys.toggle_subtitle, "Alt+4");
+        assert_eq!(s.hotkeys.recorder, "Alt+5");
+        assert_eq!(s.hotkeys.color_picker, "Alt+6");
+        assert_eq!(s.hotkeys.toggle_click_through, "Alt+L");
+        assert!(s.hotkeys_migrated_v5);
+        assert!(s.hotkeys_migrated_v7);
+    }
+
+    #[test]
+    fn migrate_repairs_previously_corrupted_alt2_conflict() {
+        // 模拟此前已触发迁移缺陷并落盘的配置：subtitle=Alt+1, screenshot=Alt+2, note=Alt+2
+        let raw = r#"{
+            "audio_device_id": null,
+            "hotkeys": {
+                "toggle_subtitle": "Alt+1",
+                "toggle_click_through": "Alt+L",
+                "screenshot": "Alt+2",
+                "recorder": "Alt+5",
+                "dictionary": "Alt+3",
+                "note": "Alt+2",
+                "color_picker": "Alt+6"
+            },
+            "hotkeys_migrated_v5": true,
+            "hotkeys_migrated_v7": true
+        }"#;
+        let mut s: AppSettings = serde_json::from_str(raw).unwrap();
+        assert!(migrate_hotkeys(&mut s));
+        assert_eq!(s.hotkeys.screenshot, "Alt+1");
+        assert_eq!(s.hotkeys.note, "Alt+2");
+        assert_eq!(s.hotkeys.dictionary, "Alt+3");
+        assert_eq!(s.hotkeys.toggle_subtitle, "Alt+4");
+        assert_eq!(s.hotkeys.recorder, "Alt+5");
+        assert_eq!(s.hotkeys.color_picker, "Alt+6");
+    }
+
+    #[test]
+    fn migrate_v7_reorders_previous_default_layout() {
+        let raw = r#"{
+            "audio_device_id": null,
+            "hotkeys": {
+                "toggle_subtitle": "Alt+1",
+                "toggle_click_through": "Alt+L",
+                "screenshot": "Alt+2",
+                "recorder": "Alt+5",
+                "dictionary": "Alt+3",
+                "note": "Alt+4"
+            },
+            "hotkeys_migrated_v5": true,
+            "hotkeys_migrated_v7": false
+        }"#;
+        let mut s: AppSettings = serde_json::from_str(raw).unwrap();
+        assert!(migrate_hotkeys(&mut s));
+        assert_eq!(s.hotkeys.screenshot, "Alt+1");
+        assert_eq!(s.hotkeys.note, "Alt+2");
+        assert_eq!(s.hotkeys.dictionary, "Alt+3");
+        assert_eq!(s.hotkeys.toggle_subtitle, "Alt+4");
+        assert_eq!(s.hotkeys.recorder, "Alt+5");
+        assert!(s.hotkeys_migrated_v7);
+    }
+
+    #[test]
+    fn migrate_preserves_custom_hotkeys() {
+        let raw = r#"{
+            "audio_device_id": null,
+            "hotkeys": {
+                "toggle_subtitle": "Ctrl+Alt+S",
+                "toggle_click_through": "Alt+L",
+                "screenshot": "Alt+A",
+                "recorder": "Ctrl+Alt+R",
+                "dictionary": "Alt+D"
+            }
+        }"#;
+        let mut s: AppSettings = serde_json::from_str(raw).unwrap();
+        assert!(migrate_hotkeys(&mut s));
+        assert_eq!(s.hotkeys.toggle_subtitle, "Ctrl+Alt+S");
+        assert_eq!(s.hotkeys.recorder, "Ctrl+Alt+R");
+        assert_eq!(s.hotkeys.screenshot, "Alt+1");
+        assert_eq!(s.hotkeys.note, "Alt+2");
+        assert_eq!(s.hotkeys.dictionary, "Alt+3");
     }
 }
