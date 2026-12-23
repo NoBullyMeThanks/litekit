@@ -289,6 +289,9 @@ pub async fn save_settings(
 ) -> Result<(), String> {
     new_settings.lightweight_migrated_v3 = true;
     new_settings.custom_api_cleared_v4 = true;
+    new_settings.hotkeys_migrated_v5 = true;
+    new_settings.mono_theme_migrated_v6 = true;
+    new_settings.hotkeys_migrated_v7 = true;
     let old_settings = state.settings.lock().await.clone();
     let hotkeys_changed = new_settings.hotkeys != old_settings.hotkeys;
     let was_suspended = state.hotkeys_suspended.load(Ordering::SeqCst);
