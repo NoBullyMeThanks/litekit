@@ -22,8 +22,8 @@ use crate::core::settings::{
 };
 use crate::core::window::{
     apply_dwm_theme, close_overlay_window, ensure_overlay_window, ensure_settings_window,
-    reveal_settings_window, set_overlay_click_through, show_toast_popup, theme_background_color,
-    ToastPayload, SETTINGS_LABEL,
+    resize_overlay_window_anchored_bottom, reveal_settings_window, set_overlay_click_through,
+    show_toast_popup, theme_background_color, ToastPayload, SETTINGS_LABEL,
 };
 use crate::modules::subtitle::pipeline::{
     start_local_pipeline, LocalPipelineConfig, SubtitleEventSink, SubtitleLine, SubtitleStatusEvent,
@@ -513,6 +513,19 @@ pub async fn set_click_through(
     }
     set_overlay_click_through(&app, enabled)?;
     Ok(enabled)
+}
+
+#[tauri::command]
+pub async fn resize_overlay_anchor_bottom(
+    app: AppHandle,
+    logical_width: f64,
+    logical_height: f64,
+) -> Result<(), String> {
+    let app_main = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = resize_overlay_window_anchored_bottom(&app_main, logical_width, logical_height);
+    })
+    .map_err(|e| format!("调整字幕浮窗高度失败: {e}"))
 }
 
 #[tauri::command]

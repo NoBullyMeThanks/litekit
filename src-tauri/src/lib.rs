@@ -66,10 +66,10 @@ use crate::modules::screenshot::commands::{
 use crate::modules::subtitle::commands::{
     clear_subtitle_history, delete_model_package, get_latest_toast, get_model_packages,
     get_models_dir, get_settings, get_subtitle_history, get_subtitle_status, install_model_package,
-    list_audio_devices, list_toolbox_modules, open_settings_window, save_settings,
-    set_click_through, set_hotkeys_suspended, settings_window_ready, show_toast, start_subtitle,
-    stop_subtitle, test_translation_engine, toggle_click_through_internal, toggle_subtitle,
-    toggle_subtitle_internal,
+    list_audio_devices, list_toolbox_modules, open_settings_window, resize_overlay_anchor_bottom,
+    save_settings, set_click_through, set_hotkeys_suspended, settings_window_ready, show_toast,
+    start_subtitle, stop_subtitle, test_translation_engine, toggle_click_through_internal,
+    toggle_subtitle, toggle_subtitle_internal,
 };
 use crate::modules::subtitle::pipeline::{SubtitleLine, SubtitlePipelineHandle};
 use crate::modules::transfer::commands::{
@@ -98,6 +98,8 @@ pub struct AppState {
     pub dict_history: Mutex<Vec<String>>,
     pub dict_epoch: AtomicU64,
     pub dict_pinned: AtomicBool,
+    pub dict_hotkey_busy: AtomicBool,
+    pub dict_last_hotkey_ms: AtomicU64,
     pub recorder: Mutex<Option<RecorderHandle>>,
     pub recorder_status: Mutex<RecorderStatusEvent>,
     pub subtitle_epoch: AtomicU64,
@@ -344,6 +346,8 @@ pub fn run() {
                 dict_history: Mutex::new(Vec::new()),
                 dict_epoch: AtomicU64::new(0),
                 dict_pinned: AtomicBool::new(false),
+                dict_hotkey_busy: AtomicBool::new(false),
+                dict_last_hotkey_ms: AtomicU64::new(0),
                 recorder: Mutex::new(None),
                 recorder_status: Mutex::new(RecorderStatusEvent {
                     state: "idle".into(),
@@ -405,6 +409,7 @@ pub fn run() {
             stop_subtitle,
             toggle_subtitle,
             set_click_through,
+            resize_overlay_anchor_bottom,
             get_subtitle_status,
             get_subtitle_history,
             clear_subtitle_history,

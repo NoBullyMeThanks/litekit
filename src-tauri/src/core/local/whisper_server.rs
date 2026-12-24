@@ -8,14 +8,23 @@ use serde::Deserialize;
 use tracing::{info, warn};
 
 use super::manager::{whisper_ggml_path, whisper_runtime_dir, whisper_server_exe};
-use super::text_clean::clean_subtitle_text;
+use super::text_clean::{clean_subtitle_text, is_soft_bgm_hallucination};
 use crate::core::audio::resampler::{encode_wav_pcm16, f32_to_i16, TARGET_SAMPLE_RATE};
 
 const MULTIPART_BOUNDARY: &str = "----LiteKitWhisperBoundary9f4a2c8e";
 
 #[derive(Debug, Deserialize)]
+struct WhisperSegment {
+    text: Option<String>,
+    no_speech_prob: Option<f32>,
+    avg_logprob: Option<f32>,
+    compression_ratio: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
 struct WhisperInferenceResponse {
     text: Option<String>,
+    segments: Option<Vec<WhisperSegment>>,
     error: Option<String>,
 }
 
@@ -92,6 +101,7 @@ impl WhisperServerRecognizer {
             .port();
         drop(listener);
 
+        let beam_size = if use_gpu { "2" } else { "1" };
         let mut cmd = Command::new(&exe);
         cmd.current_dir(whisper_runtime_dir(models_root))
             .args([
@@ -105,18 +115,16 @@ impl WhisperServerRecognizer {
                 &threads.to_string(),
                 "-l",
                 language,
-                // 实时字幕低延迟黄金参数：单束贪心解码(-bs 1 -bo 1) + 动态裁剪 10.2s 编码上下文(-ac 512，省 65% 算力)
-                // + 零历史串台(-mc 0) + 禁用温度回退重试(-nf) + 禁用时间戳(-nt) + 抑制非语音幻觉(-sns)
-                "-ac",
-                "512",
+                // 保留完整编码上下文（不裁 -ac 512，避免 large-v3-turbo 位置编码错位与精度暴跌）；
+                // GPU 使用 2 束搜索提升准确率、保留时间戳供 verbose_json 输出 no_speech_prob 过滤非人声幻觉
                 "-bs",
-                "1",
+                beam_size,
                 "-bo",
-                "1",
+                beam_size,
                 "-mc",
                 "0",
-                "-nf",
-                "-nt",
+                "-nth",
+                "0.72",
                 "-sns",
             ])
             .stdin(Stdio::null())
@@ -186,15 +194,20 @@ impl WhisperServerRecognizer {
     }
 
     /// 零磁盘 I/O：将 16kHz Mono f32 语音段在内存中封装为标准 WAV 并直接投递给本地 `whisper-server`。
-    pub async fn transcribe_f32(&self, samples: &[f32]) -> Result<String, String> {
-        // 忽略极短（< 80ms）噪声片段，减少无意义推理与幻觉
-        if samples.len() < 1280 {
+    /// 支持传入上一句短文本作为 `prompt`，提升专有名词、连贯语境与标点准确率。
+    pub async fn transcribe_f32(
+        &self,
+        samples: &[f32],
+        prompt: Option<&str>,
+    ) -> Result<String, String> {
+        // 忽略极短（< 120ms）噪声片段，减少无意义推理与幻觉
+        if samples.len() < 1920 {
             return Ok(String::new());
         }
 
         let pcm: Vec<i16> = samples.iter().map(|&s| f32_to_i16(s)).collect();
         let wav_bytes = encode_wav_pcm16(&pcm, TARGET_SAMPLE_RATE);
-        let body = build_multipart_wav_request(&wav_bytes, &self.language);
+        let body = build_multipart_wav_request(&wav_bytes, &self.language, prompt);
 
         let url = format!("http://127.0.0.1:{}/inference", self.port);
         let content_type = format!("multipart/form-data; boundary={MULTIPART_BOUNDARY}");
@@ -253,8 +266,8 @@ fn normalize_whisper_language(raw: &str) -> String {
         .to_string()
 }
 
-fn build_multipart_wav_request(wav_bytes: &[u8], language: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(wav_bytes.len() + 768);
+fn build_multipart_wav_request(wav_bytes: &[u8], language: &str, prompt: Option<&str>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(wav_bytes.len() + 960);
 
     fn push_text_field(buf: &mut Vec<u8>, name: &str, value: &str) {
         buf.extend_from_slice(b"--");
@@ -275,11 +288,15 @@ fn build_multipart_wav_request(wav_bytes: &[u8], language: &str) -> Vec<u8> {
     out.extend_from_slice(wav_bytes);
     out.extend_from_slice(b"\r\n");
 
-    push_text_field(&mut out, "response_format", "json");
+    push_text_field(&mut out, "response_format", "verbose_json");
     push_text_field(&mut out, "temperature", "0.0");
-    push_text_field(&mut out, "temperature_inc", "0.0");
-    push_text_field(&mut out, "no_timestamps", "true");
+    push_text_field(&mut out, "temperature_inc", "0.2");
     push_text_field(&mut out, "language", language);
+    if let Some(p) = prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        // 仅传最近一小段上下文提示，避免超长 prompt 诱导 Whisper 复读
+        let clipped: String = p.chars().take(120).collect();
+        push_text_field(&mut out, "prompt", &clipped);
+    }
 
     out.extend_from_slice(b"--");
     out.extend_from_slice(MULTIPART_BOUNDARY.as_bytes());
@@ -293,6 +310,35 @@ fn parse_whisper_inference_json(body: &str) -> Result<String, String> {
     if let Some(err) = parsed.error {
         return Err(format!("Whisper Turbo 服务端错误: {err}"));
     }
+
+    // 优先使用 verbose_json 的逐段置信度剔除纯音乐/beat 幻觉与复读死循环
+    if let Some(segments) = parsed.segments {
+        if !segments.is_empty() {
+            let mut kept = Vec::new();
+            for seg in segments {
+                let no_speech = seg.no_speech_prob.unwrap_or(0.0);
+                let avg_logprob = seg.avg_logprob.unwrap_or(0.0);
+                let comp_ratio = seg.compression_ratio.unwrap_or(1.0);
+                if no_speech > 0.78
+                    || (no_speech > 0.55 && avg_logprob < -1.10)
+                    || avg_logprob < -1.45
+                    || comp_ratio > 2.4
+                {
+                    continue;
+                }
+                let cleaned = clean_subtitle_text(&seg.text.unwrap_or_default());
+                if cleaned.is_empty() {
+                    continue;
+                }
+                if no_speech > 0.42 && is_soft_bgm_hallucination(&cleaned) {
+                    continue;
+                }
+                kept.push(cleaned);
+            }
+            return Ok(clean_subtitle_text(&kept.join(" ")));
+        }
+    }
+
     Ok(clean_subtitle_text(&parsed.text.unwrap_or_default()))
 }
 
@@ -303,13 +349,13 @@ mod tests {
     #[test]
     fn builds_valid_multipart_body_with_wav_and_fields() {
         let wav = encode_wav_pcm16(&[0i16, 1200, -1200], 16_000);
-        let body = build_multipart_wav_request(&wav, "en");
+        let body = build_multipart_wav_request(&wav, "en", Some("Previous context."));
         let as_lossy = String::from_utf8_lossy(&body);
         assert!(as_lossy.contains("name=\"file\"; filename=\"audio.wav\""));
         assert!(as_lossy.contains("Content-Type: audio/wav"));
-        assert!(as_lossy.contains("name=\"response_format\"\r\n\r\njson\r\n"));
+        assert!(as_lossy.contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"));
         assert!(as_lossy.contains("name=\"language\"\r\n\r\nen\r\n"));
-        assert!(as_lossy.contains("name=\"no_timestamps\"\r\n\r\ntrue\r\n"));
+        assert!(as_lossy.contains("name=\"prompt\"\r\n\r\nPrevious context.\r\n"));
         assert!(as_lossy.ends_with(&format!("--{MULTIPART_BOUNDARY}--\r\n")));
     }
 
@@ -320,6 +366,18 @@ mod tests {
 
         let blank = parse_whisper_inference_json(r#"{"text": " [BLANK_AUDIO] "}"#).unwrap();
         assert_eq!(blank, "");
+
+        let filtered = parse_whisper_inference_json(
+            r#"{
+                "text": "You. Real speech here.",
+                "segments": [
+                    {"text": "You.", "no_speech_prob": 0.72, "avg_logprob": -0.8, "compression_ratio": 1.0},
+                    {"text": "Real speech here.", "no_speech_prob": 0.08, "avg_logprob": -0.25, "compression_ratio": 1.1}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(filtered, "Real speech here.");
 
         let err = parse_whisper_inference_json(r#"{"error": "failed to process audio"}"#);
         assert!(err.is_err());

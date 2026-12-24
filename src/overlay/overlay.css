@@ -81,6 +81,7 @@
 .ov-source {
   font-size: calc(var(--ov-fs) * 0.72);
   line-height: 1.35;
+  min-height: calc(var(--ov-fs) * 0.72 * 1.35);
   letter-spacing: 0.008em;
   color: rgba(212, 212, 216, 0.88);
   display: -webkit-box;
@@ -92,6 +93,7 @@
 .ov-translation {
   font-size: var(--ov-fs);
   line-height: 1.3;
+  min-height: calc(var(--ov-fs) * 1.3);
   font-weight: 600;
   letter-spacing: 0.012em;
   color: #fff;

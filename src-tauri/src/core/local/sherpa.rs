@@ -9,7 +9,7 @@ use super::manager::{
     onnxruntime_dll, sense_voice_model_path, sense_voice_tokens_path, sherpa_c_api_dll,
     silero_vad_path,
 };
-use super::text_clean::clean_subtitle_text;
+use super::text_clean::{clean_subtitle_text, is_kana_or_hangul, is_soft_bgm_hallucination};
 use crate::core::settings::VadSensitivity;
 
 // =========================================================================
@@ -135,12 +135,15 @@ impl SileroVad {
         let c_model = path_to_cstring(&vad_model)?;
         let c_provider = CString::new("cpu").unwrap();
 
-        // Silero VAD 作为底层高灵敏度人声爆发探测器（0.25s~0.34s 微停顿即上报），
-        // 真正的“是否说完/何时换句”交由流水线动态自适应端点头（语义完整度 + 句长 + 语速）实时决策
+        // Silero VAD 参数平衡（配合流水线 VAD 专用的 250Hz~3400Hz 人声带通预处理）：
+        // - High 档兼顾歌曲唱腔、强 BGM 与低音量人声；
+        // - Standard 档适合日常视频/播客/会议；
+        // - NoiseResistant 档适合极高噪声环境严格防误触；
+        // - max_speech_duration 放宽至 30s，长独白交由流水线能量谷底平滑切分，避免 VAD 重置丢词。
         let (threshold, min_silence, min_speech) = match sensitivity {
-            VadSensitivity::High => (0.22, 0.25, 0.10),
-            VadSensitivity::Standard => (0.30, 0.28, 0.14),
-            VadSensitivity::NoiseResistant => (0.42, 0.34, 0.20),
+            VadSensitivity::High => (0.24, 0.36, 0.14),
+            VadSensitivity::Standard => (0.36, 0.44, 0.18),
+            VadSensitivity::NoiseResistant => (0.50, 0.52, 0.22),
         };
 
         let mut cfg: SherpaOnnxVadModelConfig = unsafe { std::mem::zeroed() };
@@ -149,7 +152,7 @@ impl SileroVad {
         cfg.silero_vad.min_silence_duration = min_silence;
         cfg.silero_vad.min_speech_duration = min_speech;
         cfg.silero_vad.window_size = Self::WINDOW_SAMPLES as i32;
-        cfg.silero_vad.max_speech_duration = 8.0;
+        cfg.silero_vad.max_speech_duration = 30.0;
 
         cfg.sample_rate = 16_000;
         cfg.num_threads = 1;
@@ -696,9 +699,24 @@ impl SenseVoiceRecognizer {
             let mut recognized = String::new();
             if !res_ptr.is_null() {
                 let text_ptr = (*res_ptr).text;
+                let event_ptr = (*res_ptr).event;
+                let event_tag = if !event_ptr.is_null() {
+                    CStr::from_ptr(event_ptr).to_string_lossy().into_owned()
+                } else {
+                    String::new()
+                };
                 if !text_ptr.is_null() {
                     let raw = CStr::from_ptr(text_ptr).to_string_lossy();
-                    recognized = clean_subtitle_text(&raw);
+                    let cleaned = clean_subtitle_text(&raw);
+                    if !cleaned.is_empty() && !should_drop_sense_voice_event(&event_tag, &cleaned) {
+                        recognized = cleaned;
+                    } else if !cleaned.is_empty() {
+                        tracing::debug!(
+                            "SenseVoice 过滤非人声事件 ({}): {}",
+                            event_tag,
+                            cleaned
+                        );
+                    }
                 }
                 destroy_result(res_ptr);
             }
@@ -749,6 +767,50 @@ fn normalize_sense_voice_lang(raw: &str) -> &'static str {
     }
 }
 
+/// 结合 SenseVoice 原生音频事件标签（AED）过滤纯伴奏/鼓点/掌声/笑声触发的幻觉词：
+/// - 歌曲歌词全程伴随伴奏，SenseVoice 常标为 `<|BGM|>`，因此对 `<|BGM|>` 仅拦截伴奏幻觉黑名单
+///   或单字/单词碎杂音（<= 1 单元），完整短歌词（如 "Hold me close" / "君が好き"）一律放行；
+/// - 纯音效事件（掌声/笑声/哭声/咳嗽）则保持更严格的 <= 3 单元过滤。
+fn should_drop_sense_voice_event(event_tag: &str, cleaned_text: &str) -> bool {
+    let norm = event_tag
+        .trim()
+        .trim_start_matches("<|")
+        .trim_end_matches("|>")
+        .trim()
+        .to_ascii_lowercase();
+    let is_bgm_event = matches!(norm.as_str(), "bgm" | "music");
+    let is_sfx_event = matches!(
+        norm.as_str(),
+        "applause" | "laughter" | "crying" | "sneeze" | "cough"
+    );
+    if !is_bgm_event && !is_sfx_event {
+        return false;
+    }
+    if is_soft_bgm_hallucination(cleaned_text) {
+        return true;
+    }
+    let east_asian = cleaned_text
+        .chars()
+        .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || is_kana_or_hangul(c))
+        .count();
+    let spaced_words = cleaned_text
+        .split_whitespace()
+        .filter(|w| {
+            w.chars().any(|c| {
+                c.is_alphanumeric()
+                    && !('\u{4E00}'..='\u{9FFF}').contains(&c)
+                    && !is_kana_or_hangul(c)
+            })
+        })
+        .count();
+    let units = east_asian + spaced_words;
+    if is_bgm_event {
+        units <= 1
+    } else {
+        units <= 3
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,6 +823,22 @@ mod tests {
         assert_eq!(normalize_sense_voice_lang("ko"), "ko");
         assert_eq!(normalize_sense_voice_lang("yue"), "yue");
         assert_eq!(normalize_sense_voice_lang("fr"), "auto");
+    }
+
+    #[test]
+    fn sense_voice_event_filter_blocks_bgm_hallucinations_but_keeps_speech() {
+        assert!(should_drop_sense_voice_event("<|BGM|>", "Thank you."));
+        assert!(should_drop_sense_voice_event("<|BGM|>", "You."));
+        assert!(should_drop_sense_voice_event("<|BGM|>", "的"));
+        assert!(should_drop_sense_voice_event("<|Applause|>", "谢谢"));
+        assert!(!should_drop_sense_voice_event("<|Speech|>", "Thank you."));
+        // 短歌词即使带 <|BGM|> 标签也应放行，不再大段漏词
+        assert!(!should_drop_sense_voice_event("<|BGM|>", "Hold me close tonight"));
+        assert!(!should_drop_sense_voice_event("<|BGM|>", "君が好きだ"));
+        assert!(!should_drop_sense_voice_event(
+            "<|BGM|>",
+            "I think we should go back to the office right now."
+        ));
     }
 
     #[test]

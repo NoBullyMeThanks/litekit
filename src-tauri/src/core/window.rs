@@ -1304,6 +1304,93 @@ pub fn set_overlay_click_through(app: &AppHandle, enabled: bool) -> Result<(), S
     Ok(())
 }
 
+/// 原子调整悬浮字幕窗高度并锁死底边不动（单次 Win32 `SetWindowPos` 同步更新坐标与尺寸），
+/// 彻底消除前端先 `setSize` 再 `setPosition` 造成的双帧上下跳闪。
+#[cfg(windows)]
+pub fn resize_overlay_window_anchored_bottom(
+    app: &AppHandle,
+    logical_width: f64,
+    logical_height: f64,
+) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+    };
+
+    let Some(win) = app.get_webview_window(OVERLAY_LABEL) else {
+        return Ok(());
+    };
+    let Ok(hwnd) = win.hwnd() else {
+        return Ok(());
+    };
+    let scale = win.scale_factor().unwrap_or(1.0).max(1.0);
+    let new_w = (logical_width * scale).round().max(120.0) as i32;
+    let new_h = (logical_height * scale).round().max(40.0) as i32;
+
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = unsafe { GetWindowRect(hwnd.0, &mut rect) };
+    if ok == 0 {
+        return Ok(());
+    }
+
+    let cur_x = rect.left;
+    let cur_w = rect.right - rect.left;
+    let cur_h = rect.bottom - rect.top;
+    let cur_bottom = rect.bottom;
+
+    // 约束在当前显示器顶部安全区内，避免长字幕向上扩高越出屏幕顶端
+    let mut min_top = 8;
+    let cx = cur_x + cur_w / 2;
+    let cy = rect.top + cur_h / 2;
+    if let Ok(monitors) = app.available_monitors() {
+        if let Some(mon) = monitors.into_iter().find(|m| {
+            let p = m.position();
+            let s = m.size();
+            cx >= p.x && cx < p.x + s.width as i32 && cy >= p.y && cy < p.y + s.height as i32
+        }) {
+            min_top = mon.position().y + (12.0 * scale).round() as i32;
+        }
+    }
+
+    let new_y = (cur_bottom - new_h).max(min_top);
+    if cur_w == new_w && cur_h == new_h && rect.top == new_y {
+        return Ok(());
+    }
+
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd.0,
+            std::ptr::null_mut(),
+            cur_x,
+            new_y,
+            new_w,
+            new_h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn resize_overlay_window_anchored_bottom(
+    app: &AppHandle,
+    logical_width: f64,
+    logical_height: f64,
+) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
+        let _ = win.set_size(Size::Logical(tauri::LogicalSize::new(
+            logical_width,
+            logical_height,
+        )));
+    }
+    Ok(())
+}
+
 /// 为指定显示器创建全屏选区窗口：
 /// 1) 创建期间由 `MainThreadPumpKicker` 定时投递 `WM_NULL` 唤醒 `wry/webview2-com` 的 `GetMessageA`，
 ///    彻底消除按 Alt+A 后卡死或必须点击鼠标左键才唤醒的问题；

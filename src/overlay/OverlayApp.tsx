@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { LogicalPosition, LogicalSize, getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   AlertCircle,
   GripHorizontal,
@@ -24,6 +24,10 @@ const FADE_DURATION_MS = 350;
 const OVERLAY_CHROME_H = 36;
 const OVERLAY_MIN_H = 54;
 const OVERLAY_MAX_H = 240;
+/** 高度「快扩慢缩」高水位滞回时长：2 行变回 1 行后先稳住 3.5 秒，避免长短句交替时背景框反复跳动 */
+const SHRINK_HOLD_MS = 3500;
+/** 忽略 4px 以内的字体渲染微差 */
+const HEIGHT_DEADBAND_PX = 4;
 
 /** 5 根电平条的点亮阈值，越低越先亮 */
 const METER_THRESHOLDS = [0.04, 0.09, 0.15, 0.24, 0.34];
@@ -54,7 +58,7 @@ function isUntranslatedForeign(text: string): boolean {
   const latin = (trimmed.match(/[A-Za-z]/g) ?? []).length;
   const cjk = (trimmed.match(/[\u4E00-\u9FFF]/g) ?? []).length;
   if (latin >= 2 && cjk === 0) return true;
-  return latin >= 6 && latin > cjk * 2;
+  return latin >= 12 && latin > cjk * 4;
 }
 
 export function OverlayApp() {
@@ -72,11 +76,32 @@ export function OverlayApp() {
   const styleRef = useRef<OverlayStyleConfig>(DEFAULT_STYLE);
   styleRef.current = style;
   const appliedHeightRef = useRef<number | null>(null);
+  const shrinkTimerRef = useRef<number | null>(null);
+  const pendingShrinkHeightRef = useRef<number | null>(null);
+  const lastLayoutKeyRef = useRef<string>('');
   const textRef = useRef<HTMLDivElement | null>(null);
   const meterBarRefs = useRef<Array<HTMLElement | null>>([]);
   const idleTimerRef = useRef<number | null>(null);
   const clearTimerRef = useRef<number | null>(null);
   const latestDisplayedLineRef = useRef<SubtitleLine | null>(null);
+
+  const cancelShrinkTimer = () => {
+    if (shrinkTimerRef.current !== null) {
+      window.clearTimeout(shrinkTimerRef.current);
+      shrinkTimerRef.current = null;
+    }
+    pendingShrinkHeightRef.current = null;
+  };
+
+  const applyOverlayHeight = (rawTargetH: number) => {
+    const targetH = Math.min(OVERLAY_MAX_H, Math.max(OVERLAY_MIN_H, Math.round(rawTargetH)));
+    if (appliedHeightRef.current === targetH) return;
+    appliedHeightRef.current = targetH;
+    invoke('resize_overlay_anchor_bottom', {
+      logicalWidth: OVERLAY_WIDTH,
+      logicalHeight: targetH,
+    }).catch(() => {});
+  };
 
   const clearTimers = () => {
     if (idleTimerRef.current !== null) {
@@ -96,6 +121,11 @@ export function OverlayApp() {
       clearTimerRef.current = window.setTimeout(() => {
         setActiveLine(null);
         setFadingOut(false);
+        // 在完全淡出不可见状态下静默复位回单行高度，下次开聊从紧凑高度起步
+        cancelShrinkTimer();
+        setContentHeight(null);
+        const s = styleRef.current;
+        applyOverlayHeight(estimateOverlayHeight(s.font_size, s.bilingual));
       }, FADE_DURATION_MS);
     }, delayMs);
   };
@@ -119,37 +149,56 @@ export function OverlayApp() {
     return () => observer.disconnect();
   }, []);
 
-  // 按实测内容高度同步窗口尺寸（锚定底边不动，禁止用户自由拉大）
+  // 按实测内容高度原子同步窗口尺寸（底边锁死 + 3.5 秒快扩慢缩滞回，杜绝 1 行↔2 行频繁跳动）
   useEffect(() => {
     if (!settingsLoaded) return;
+    const layoutKey = `${style.font_size}:${style.bilingual ? 1 : 0}`;
+    const styleChanged = lastLayoutKeyRef.current !== layoutKey;
+    lastLayoutKeyRef.current = layoutKey;
+
     const fallback = estimateOverlayHeight(style.font_size, style.bilingual) - OVERLAY_CHROME_H;
     const contentH = contentHeight !== null && contentHeight >= 4 ? contentHeight : fallback;
-    const targetH = Math.min(
+    const desiredH = Math.min(
       OVERLAY_MAX_H,
       Math.max(OVERLAY_MIN_H, Math.round(contentH + OVERLAY_CHROME_H)),
     );
-    const prevH = appliedHeightRef.current;
-    if (prevH === targetH) return;
-    appliedHeightRef.current = targetH;
 
-    const win = getCurrentWindow();
-    (async () => {
-      try {
-        if (prevH !== null) {
-          const [pos, scale] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
-          const logicalX = pos.x / scale;
-          const logicalY = pos.y / scale;
-          const deltaH = targetH - prevH;
-          await win.setSize(new LogicalSize(OVERLAY_WIDTH, targetH));
-          await win.setPosition(new LogicalPosition(logicalX, Math.max(20, logicalY - deltaH)));
-        } else {
-          await win.setSize(new LogicalSize(OVERLAY_WIDTH, targetH));
+    const currentH = appliedHeightRef.current;
+    // 首次加载或用户主动改字号/切换双语时立刻贴合，不走回缩延迟
+    if (currentH === null || styleChanged) {
+      cancelShrinkTimer();
+      applyOverlayHeight(desiredH);
+      return;
+    }
+
+    // 变高（如 1 行 -> 2 行）：立即原子扩高，避免遮挡/裁切字幕
+    if (desiredH > currentH + HEIGHT_DEADBAND_PX) {
+      cancelShrinkTimer();
+      applyOverlayHeight(desiredH);
+      return;
+    }
+
+    // 在死区范围内（保持当前高水位）：取消任何待执行的回缩
+    if (desiredH >= currentH - HEIGHT_DEADBAND_PX) {
+      cancelShrinkTimer();
+      return;
+    }
+
+    // 变矮（如 2 行 -> 1 行）：保持当前高度 3.5 秒，仅持续短句时才平滑收回
+    pendingShrinkHeightRef.current = desiredH;
+    if (shrinkTimerRef.current === null) {
+      shrinkTimerRef.current = window.setTimeout(() => {
+        shrinkTimerRef.current = null;
+        const target = pendingShrinkHeightRef.current;
+        pendingShrinkHeightRef.current = null;
+        if (target !== null) {
+          applyOverlayHeight(target);
         }
-      } catch {
-        // 忽略窗口关闭瞬间的竞态异常
-      }
-    })();
+      }, SHRINK_HOLD_MS);
+    }
   }, [settingsLoaded, style.font_size, style.bilingual, contentHeight]);
+
+  useEffect(() => () => cancelShrinkTimer(), []);
 
   useEffect(() => {
     invoke<AppSettings>('get_settings')
@@ -401,10 +450,13 @@ export function OverlayApp() {
                     <div className="ov-source subtitle-shadow">{validActiveLine.source_text}</div>
                   )}
                   <div className="ov-translation subtitle-shadow">
-                    {validActiveLine.translated_text ||
-                      (validActiveLine.is_translating && (
-                        <span className="text-white/60 text-sm font-normal">…</span>
-                      ))}
+                    {validActiveLine.translated_text ? (
+                      validActiveLine.translated_text
+                    ) : validActiveLine.is_translating ? (
+                      <span className="text-white/55 font-normal">…</span>
+                    ) : (
+                      '\u00A0'
+                    )}
                   </div>
                 </div>
               ) : initialHint || showControls ? (
