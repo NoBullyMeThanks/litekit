@@ -4,7 +4,7 @@
   <p>轻量级 Windows 桌面模块化效率工具箱 —— 截图识字 · 桌面便签 · 划词词典 · 实时双语字幕 · 轻量录屏 · 屏幕取色 · 文件互传</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-3.0.2-141413?style=flat-square" alt="Version 3.0.2" />
+    <img src="https://img.shields.io/badge/version-3.0.3-141413?style=flat-square" alt="Version 3.0.3" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-141413?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/Tauri-2.x-141413?style=flat-square" alt="Tauri 2" />
     <img src="https://img.shields.io/badge/Rust-Native-141413?style=flat-square" alt="Rust" />
