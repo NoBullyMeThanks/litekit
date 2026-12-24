@@ -1,11 +1,11 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::core::local::manager::{dict_ecdict_db_path, is_ecdict_installed, resolve_models_root};
-use crate::core::window::{close_dict_window, create_dict_window, present_dict_window};
+use crate::core::window::{close_dict_window, create_dict_window, present_dict_window, DICT_LABEL};
 use crate::AppState;
 
 use super::ecdict::EcdictEngine;
@@ -125,36 +125,68 @@ fn run_on_main_thread<T: Send + 'static>(
         .map_err(|_| "词典浮窗任务中断".to_string())
 }
 
+struct AtomicBusyGuard<'a>(&'a AtomicBool);
+
+impl Drop for AtomicBusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// 供全局热键（默认 Alt+3）触发：无钩子读取当前选中文本并在光标旁弹出词典浮窗。
 ///
-/// 关键优化：隐藏建窗与划词**并行**执行，关键路径从「划词 + 建窗」相加变为取最大值；
-/// 且 UI Automation 明确报告「支持选区但没选中」时不再白等 Ctrl+C 兜底。
+/// 串行顺序：先在目标窗口保持原焦点的前提下完成划词取词，再创建/复定位词典浮窗，
+/// 避免首次建窗（WebView2 初始化）与划词并行时短暂扰动焦点或 UIA 状态；
+/// 同时通过 `dict_hotkey_busy` + 极短重复触发防抖避免按住热键触发重入覆盖刚查到的词条。
 pub async fn open_dict_hotkey_internal(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if state.dict_hotkey_busy.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _busy_guard = AtomicBusyGuard(&state.dict_hotkey_busy);
+
+    // 防止按住快捷键稍久时系统自动连发在词典刚聚焦后立刻重入、把刚查到的词清空
+    let dict_focused = app
+        .get_webview_window(DICT_LABEL)
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    let last_ms = state.dict_last_hotkey_ms.load(Ordering::SeqCst);
+    if dict_focused && now_epoch_ms().saturating_sub(last_ms) < 300 {
+        return Ok(());
+    }
+
     let started = Instant::now();
+    let capture_started = Instant::now();
+    let captured = tauri::async_runtime::spawn_blocking(capture_selection)
+        .await
+        .map_err(|e| format!("划词任务中断: {e}"))?;
+    let capture_ms = capture_started.elapsed().as_millis();
+
     let theme = current_dict_theme(app).await;
     let app_main = app.clone();
-    let create = tauri::async_runtime::spawn_blocking(move || {
-        let build_started = Instant::now();
+    let build_started = Instant::now();
+    let created = tauri::async_runtime::spawn_blocking(move || {
         let inner = app_main.clone();
-        let result = run_on_main_thread(&app_main, move || {
+        run_on_main_thread(&app_main, move || {
             create_dict_window(&inner, true, theme)
-        });
-        (result, build_started.elapsed().as_millis())
-    });
-    let capture = tauri::async_runtime::spawn_blocking(|| {
-        let capture_started = Instant::now();
-        (capture_selection(), capture_started.elapsed().as_millis())
-    });
-    let (created, captured) = tokio::join!(create, capture);
-    let (created, build_ms) = created.map_err(|e| format!("词典建窗任务中断: {e}"))?;
-    let (captured, capture_ms) = captured.map_err(|e| format!("划词任务中断: {e}"))?;
-    let win = created??;
+        })
+    })
+    .await
+    .map_err(|e| format!("词典建窗任务中断: {e}"))??;
+    let build_ms = build_started.elapsed().as_millis();
+    let win = created?;
 
     let selected = match captured {
         SelectionCapture::Text(text) => Some(text),
-        SelectionCapture::Empty => None,
-        SelectionCapture::Unsupported => {
-            tracing::warn!("词典：未取到选中文本，将打开空白词典窗口");
+        SelectionCapture::Empty => {
+            tracing::info!("词典：未取到选中文本，将打开空白词典窗口");
             None
         }
     };
@@ -164,6 +196,9 @@ pub async fn open_dict_hotkey_internal(app: &AppHandle) -> Result<(), String> {
     let win_show = win.clone();
     app.run_on_main_thread(move || present_dict_window(&win_show))
         .map_err(|e| format!("显示词典浮窗失败: {e}"))?;
+    state
+        .dict_last_hotkey_ms
+        .store(now_epoch_ms(), Ordering::SeqCst);
     tracing::info!(
         "词典浮窗就绪：{}ms（划词 {}ms / 建窗 {}ms）",
         started.elapsed().as_millis(),

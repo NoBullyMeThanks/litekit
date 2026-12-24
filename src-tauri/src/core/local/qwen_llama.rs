@@ -306,8 +306,9 @@ pub fn is_untranslated_foreign_text(text: &str) -> bool {
     if latin >= 2 && cjk == 0 {
         return true;
     }
-    // 若英文字符数明显占主导（例如 "I gotta do one thing 嗯"），视为未翻译完全的外语回显
-    latin >= 6 && latin > cjk * 2
+    // 若英文字符数压倒性占主导（例如 "I gotta do one thing 嗯"），视为未翻译完全的外语回显；
+    // 保留正常中英混排技术术语译文（如 "使用 TypeScript 和 Vite 构建"）
+    latin >= 12 && latin > cjk * 4
 }
 
 /// 清理小模型偶发夹带的 `原文 -> 译文`、首行英文回显、引号及 `译文：` 前缀，保证输出纯净中文。

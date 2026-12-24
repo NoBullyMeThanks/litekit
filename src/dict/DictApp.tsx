@@ -139,10 +139,12 @@ export function DictApp() {
     refreshHistory();
 
     const unlisteners: Array<() => void> = [];
-    // 先挂载事件监听再拉取最新状态快照，彻底避免极速离线查词在挂载间隙丢事件
+    let receivedLiveEvent = false;
+    // 先挂载事件监听再拉取最新状态快照，且若拉取返回前已收到实时事件则忽略旧快照，避免极速查词结果被旧 loading 覆盖
     Promise.all([
       listen<DictLookupResult>('dict:result', (e) => {
         if (!active) return;
+        receivedLiveEvent = true;
         const next = e.payload;
         setResult(next);
         if (next.query) setInput(next.query);
@@ -157,6 +159,7 @@ export function DictApp() {
       }),
       listen('dict:focus-input', () => {
         if (!active) return;
+        receivedLiveEvent = true;
         setInput('');
         setSuggestions([]);
         setAiText(null);
@@ -178,10 +181,10 @@ export function DictApp() {
       })
       .catch(() => {})
       .finally(() => {
-        if (!active) return;
+        if (!active || receivedLiveEvent) return;
         invoke<DictLookupResult>('get_latest_dict_result')
           .then((res) => {
-            if (!active) return;
+            if (!active || receivedLiveEvent) return;
             if (res && res.status !== 'idle') {
               setResult(res);
               if (res.query) setInput(res.query);
